@@ -14,7 +14,6 @@
 
 package com.google.androidenv.core
 
-import android.media.MediaFormat
 import android.view.accessibility.AccessibilityNodeInfo
 import com.androidenv.proto.Action as ProtoAction
 import com.androidenv.proto.ActionType as ProtoActionType
@@ -217,7 +216,7 @@ object ProtoConversions {
       signalBuilder.setRunningProcesses(ProtoStringList.newBuilder().addAllValues(value).build())
     }
 
-    // 7. Device Settings
+    // 7. Device Settings (report only measured projection dimensions, never synthetic codecs)
     val settingsMap = deviceSettings.value?.toMutableMap() ?: mutableMapOf()
     settingsMap["device_time_ms"] = System.currentTimeMillis().toString()
     val screenService =
@@ -227,19 +226,14 @@ object ProtoConversions {
         null
       }
     if (screenService != null) {
-      val mime = screenService.activeVideoMime
-      val codec =
-        when (mime) {
-          MediaFormat.MIMETYPE_VIDEO_HEVC -> "h265"
-          "image/jpeg" -> "mjpeg"
-          else -> "h264"
+      val dims = screenService.displayDimensions()
+      if (dims.width > 0 && dims.height > 0) {
+        settingsMap["display_width"] = dims.width.toString()
+        settingsMap["display_height"] = dims.height.toString()
+        if (dims.density > 0) {
+          settingsMap["display_density"] = dims.density.toString()
         }
-      settingsMap["video_codec"] = codec
-      val width = if (screenService.activeVideoWidth > 0) screenService.activeVideoWidth else 1080
-      val height =
-        if (screenService.activeVideoHeight > 0) screenService.activeVideoHeight else 1920
-      settingsMap["video_width"] = width.toString()
-      settingsMap["video_height"] = height.toString()
+      }
     }
     val signalBuilder =
       com.androidenv.proto.StreamedSignal.newBuilder()
