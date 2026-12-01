@@ -38,7 +38,7 @@ class FakeDeviceConnection(device_connection.DeviceConnection):
     self._video_codec: str = 'h264'
     self._video_width: int = 640
     self._video_height: int = 480
-    self.fake_frame: np.ndarray = np.ones((480, 640, 3), dtype=np.uint8)
+    self.fake_frame: np.ndarray | None = np.ones((480, 640, 3), dtype=np.uint8)
     self.device_state: device_env_service_pb2.DeviceState = (
         device_env_service_pb2.DeviceState()
     )
@@ -47,15 +47,23 @@ class FakeDeviceConnection(device_connection.DeviceConnection):
         device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
     }
     self.closed: bool = False
+    self.invalidate_count: int = 0
 
   def connect(self):
     pass
+
+  def invalidate_state(self) -> None:
+    self.invalidate_count += 1
 
   def get_video_metadata(self) -> tuple[str, int, int]:
     return self._video_codec, self._video_width, self._video_height
 
   def get_device_state(self) -> device_env_service_pb2.DeviceState:
-    if device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT in self.subscriptions:
+    if (
+        self.fake_frame is not None
+        and device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
+        in self.subscriptions
+    ):
       if not any(
           sig.type == device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
           for sig in self.device_state.signals
@@ -114,9 +122,11 @@ class AndroidDeviceEnvTest(absltest.TestCase):
             device_env_service_pb2.DEVICE_SIGNAL_ACTIVE_PACKAGE,
             device_env_service_pb2.DEVICE_SIGNAL_SYSTEM_LOGS,
             device_env_service_pb2.DEVICE_SIGNAL_ACCESSIBILITY_TREE,
+            device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS,
             device_env_service_pb2.DEVICE_SIGNAL_BATTERY_POWER,
         },
     )
+    self.assertEqual(fake_conn.invalidate_count, 1)
 
   def test_task_extras_battery_power(self):
     fake_conn = FakeDeviceConnection()
@@ -145,7 +155,9 @@ class AndroidDeviceEnvTest(absltest.TestCase):
     self.assertEqual(bp.level_percent, 85)
     self.assertEqual(bp.current_now_ua, 450000)
     self.assertEqual(bp.voltage_mv, 4200)
+    self.assertIsNotNone(bp.power_mw)
     self.assertAlmostEqual(bp.power_mw, 1890.0)
+    self.assertIsNotNone(bp.temperature_celsius)
     self.assertAlmostEqual(bp.temperature_celsius, 28.5)
     self.assertEqual(bp.status, 'DISCHARGING')
     self.assertEqual(bp.plugged_source, 'UNPLUGGED')
@@ -169,9 +181,11 @@ class AndroidDeviceEnvTest(absltest.TestCase):
   def test_reset(self):
     fake_conn = FakeDeviceConnection()
     env = _make_env(fake_conn)
+    before_invalidations = fake_conn.invalidate_count
     timestep = env.reset()
     self.assertTrue(timestep.first())
     self.assertIn('pixels', timestep.observation)
+    self.assertEqual(fake_conn.invalidate_count, before_invalidations + 1)
 
   def test_step_touch(self):
     fake_conn = FakeDeviceConnection()
@@ -209,13 +223,103 @@ class AndroidDeviceEnvTest(absltest.TestCase):
 
   def test_video_resolution_fallback_default(self):
     fake_conn = FakeDeviceConnection()
-    fake_conn.subscriptions = set()
+    fake_conn.fake_frame = None
     fake_conn.device_state = device_env_service_pb2.DeviceState()
 
     dev = android_device.AndroidDevice(connection=fake_conn)
     env = android_device_env.AndroidEnv(device=dev)
     obs_spec = env.observation_spec()
-    self.assertEqual(obs_spec['pixels'].shape, (1080, 1920, 3))
+    self.assertEqual(
+        obs_spec['pixels'].shape,
+        (*android_device_env.DEFAULT_VIDEO_RESOLUTION, 3),
+    )
+
+  def test_video_resolution_custom_default_override(self):
+    fake_conn = FakeDeviceConnection()
+    fake_conn.fake_frame = None
+    fake_conn.device_state = device_env_service_pb2.DeviceState()
+
+    dev = android_device.AndroidDevice(connection=fake_conn)
+    env = android_device_env.AndroidEnv(
+        device=dev, default_video_resolution=(720, 1280)
+    )
+    self.assertEqual(env.observation_spec()['pixels'].shape, (720, 1280, 3))
+
+  def test_video_resolution_invalid_default_raises(self):
+    for bad_resolution in ((0, 1920), (-10, 100), (True, 100)):
+      with self.subTest(bad_resolution=bad_resolution):
+        fake_conn = FakeDeviceConnection()
+        dev = android_device.AndroidDevice(connection=fake_conn)
+        with self.assertRaises(ValueError):
+          android_device_env.AndroidEnv(
+              device=dev, default_video_resolution=bad_resolution
+          )
+
+  def test_video_resolution_fallback_from_device_settings(self):
+    fake_conn = FakeDeviceConnection()
+    fake_conn.fake_frame = None
+    state = device_env_service_pb2.DeviceState()
+    sig = state.signals.add()
+    sig.type = device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS
+    sig.device_settings.entries['display_width'] = '1080'
+    sig.device_settings.entries['display_height'] = '2424'
+    fake_conn.device_state = state
+
+    dev = android_device.AndroidDevice(connection=fake_conn)
+    env = android_device_env.AndroidEnv(device=dev)
+    self.assertIn(
+        device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS,
+        fake_conn.subscriptions,
+    )
+    self.assertEqual(env.observation_spec()['pixels'].shape, (2424, 1080, 3))
+
+  def test_video_resolution_prefers_screenshot_over_device_settings(self):
+    fake_conn = FakeDeviceConnection()
+    fake_conn.fake_frame = None
+    state = device_env_service_pb2.DeviceState()
+    settings_sig = state.signals.add()
+    settings_sig.type = device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS
+    settings_sig.device_settings.entries['display_width'] = '1080'
+    settings_sig.device_settings.entries['display_height'] = '2424'
+    shot_sig = state.signals.add()
+    shot_sig.type = device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
+    shot_sig.screenshot.decoded.height = 720
+    shot_sig.screenshot.decoded.width = 1280
+    fake_conn.device_state = state
+
+    dev = android_device.AndroidDevice(connection=fake_conn)
+    env = android_device_env.AndroidEnv(device=dev)
+    self.assertEqual(env.observation_spec()['pixels'].shape, (720, 1280, 3))
+
+  def test_video_resolution_invalid_device_settings_falls_back_to_default(self):
+    for bad_w, bad_h in (('bad', '2424'), ('0', '2424'), ('1080', '-1')):
+      with self.subTest(bad_w=bad_w, bad_h=bad_h):
+        fake_conn = FakeDeviceConnection()
+        fake_conn.fake_frame = None
+        state = device_env_service_pb2.DeviceState()
+        sig = state.signals.add()
+        sig.type = device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS
+        sig.device_settings.entries['display_width'] = bad_w
+        sig.device_settings.entries['display_height'] = bad_h
+        fake_conn.device_state = state
+
+        dev = android_device.AndroidDevice(connection=fake_conn)
+        env = android_device_env.AndroidEnv(device=dev)
+        self.assertEqual(
+            env.observation_spec()['pixels'].shape, (1080, 1920, 3)
+        )
+
+  def test_init_subscribes_before_initial_get_state(self):
+    fake_conn = FakeDeviceConnection()
+    # Start with zero active subscriptions; AndroidEnv.__init__ must subscribe
+    # before calling get_state() so the first screenshot dimension is detected.
+    fake_conn.subscriptions = set()
+    fake_conn.device_state = device_env_service_pb2.DeviceState()
+
+    dev = android_device.AndroidDevice(connection=fake_conn)
+    env = android_device_env.AndroidEnv(device=dev)
+    self.assertGreaterEqual(fake_conn.invalidate_count, 1)
+    self.assertEqual(env.observation_spec()['pixels'].shape, (480, 640, 3))
 
   def test_build_observation_pixels_and_cached(self):
     fake_conn = FakeDeviceConnection()
@@ -236,6 +340,7 @@ class AndroidDeviceEnvTest(absltest.TestCase):
     self.assertEqual(ts.observation['active_package'], '')
 
     # Next step with no new screenshot reuses cached pixels.
+    fake_conn.fake_frame = None
     fake_conn.device_state = device_env_service_pb2.DeviceState()
     ts = env.step({})
     np.testing.assert_array_equal(ts.observation['pixels'], raw_pixels)

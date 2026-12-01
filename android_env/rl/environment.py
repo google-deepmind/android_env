@@ -35,40 +35,86 @@ import dm_env
 from dm_env import specs
 import numpy as np
 
+DEFAULT_VIDEO_RESOLUTION: tuple[int, int] = (1080, 1920)
+
+
+def _detect_video_resolution(
+    state: device_env_service_pb2.DeviceState,
+    default_resolution: tuple[int, int] = DEFAULT_VIDEO_RESOLUTION,
+) -> tuple[int, int]:
+  """Detects `(height, width)` from screenshot, device settings, or default."""
+  for signal in state.signals:
+    if (
+        signal.type == device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
+        and signal.HasField('screenshot')
+        and signal.screenshot.HasField('decoded')
+    ):
+      decoded = signal.screenshot.decoded
+      if decoded.height > 0 and decoded.width > 0:
+        return (decoded.height, decoded.width)
+
+  for signal in state.signals:
+    if (
+        signal.type == device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS
+        and signal.HasField('device_settings')
+    ):
+      entries = signal.device_settings.entries
+      try:
+        height = int(entries.get('display_height', 0))
+        width = int(entries.get('display_width', 0))
+      except (TypeError, ValueError):
+        height, width = 0, 0
+      if height > 0 and width > 0:
+        return (height, width)
+
+  return default_resolution
+
 
 class AndroidEnv(env_interface.AndroidEnvInterface):
   """Task-Free AndroidEnv connected to a real device via WebSockets."""
 
-  def __init__(self, device: android_device.AndroidDevice):
+  def __init__(
+      self,
+      device: android_device.AndroidDevice,
+      default_video_resolution: tuple[int, int] = DEFAULT_VIDEO_RESOLUTION,
+  ):
     """Initializes the AndroidEnv.
 
     Args:
       device: AndroidDevice handle instance.
+      default_video_resolution: Fallback `(height, width)` pixel dimensions used
+        when neither initial screenshots nor device settings report a
+        resolution.
     """
+    if len(default_video_resolution) != 2 or any(
+        not isinstance(dim, int) or isinstance(dim, bool) or dim <= 0
+        for dim in default_video_resolution
+    ):
+      raise ValueError(
+          'default_video_resolution must be a (height, width) pair of positive '
+          f'integers, got {default_video_resolution!r}.'
+      )
     self._device = device
     self._latest_observation_time = 0.0
-    state = self._device.get_state()
-    h, w = 1080, 1920
-    for signal in state.signals:
-      if (
-          signal.type == device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
-          and signal.HasField('screenshot')
-          and signal.screenshot.HasField('decoded')
-      ):
-        h = signal.screenshot.decoded.height or 1080
-        w = signal.screenshot.decoded.width or 1920
-        break
-    self._pixel_shape = (h, w, 3)
-    logging.info('Detected video resolution: %s', self._pixel_shape)
-
     self._active_signals = {
         device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT,
         device_env_service_pb2.DEVICE_SIGNAL_ACTIVE_PACKAGE,
         device_env_service_pb2.DEVICE_SIGNAL_SYSTEM_LOGS,
         device_env_service_pb2.DEVICE_SIGNAL_ACCESSIBILITY_TREE,
+        device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS,
         device_env_service_pb2.DEVICE_SIGNAL_BATTERY_POWER,
     }
+    # Subscribe before querying initial state so freshly connected devices emit
+    # screenshot dimensions and device settings for initial resolution detection.
     self._device.update_subscriptions(self._active_signals)
+
+    h, w = _detect_video_resolution(
+        self._device.get_state(),
+        default_resolution=default_video_resolution,
+    )
+    self._pixel_shape = (h, w, 3)
+    logging.info('Detected video resolution: %s', self._pixel_shape)
+
     self._latest_state = None
     self._latest_pixels = None
     self._is_touching = False
@@ -96,6 +142,7 @@ class AndroidEnv(env_interface.AndroidEnvInterface):
     Returns:
       A dictionary mapping signal names to telemetry payloads.
     """
+    del latest_only
     extras: dict[str, Any] = {}
     if self._latest_state is not None:
       for sig in self._latest_state.signals:
@@ -153,6 +200,9 @@ class AndroidEnv(env_interface.AndroidEnvInterface):
     """Resets the environment."""
     logging.info('Resetting AndroidEnv...')
     self._latest_pixels = None
+    # Drop cached stream state so reset awaits a post-transition frame after any
+    # preceding task setup/reset steps.
+    self._device.invalidate_state()
     self._latest_state = self._device.get_state()
     obs = self._build_observation(self._latest_state, timedelta_us=0)
     self._latest_observation_time = time.time()

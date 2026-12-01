@@ -63,8 +63,12 @@ class AndroidDevice:
       raise errors.AdbControllerError('ADB is not configured for this device.')
     return self._adb_call_parser.parse(call)
 
+  def invalidate_state(self) -> None:
+    """Drops cached device state so the next get_state() awaits fresh state."""
+    self._connection.invalidate_state()
+
   def get_state(self) -> device_env_service_pb2.DeviceState:
-    """Returns the latest device state (telemetry signals, decoded screenshot, etc.)."""
+    """Returns the latest device state (telemetry signals and screenshot)."""
     state = self._connection.get_device_state()
     self._decode_screenshot_signals(state)
     return state
@@ -83,6 +87,9 @@ class AndroidDevice:
     req.active_signals.extend(active_signals)
     msg = device_env_service_pb2.ClientMessage(update_subscriptions=req)
     self._connection.send_message(msg)
+    # Drop any pre-subscription snapshot (e.g. from clock sync) so the next
+    # get_state() call awaits a direct reply for the updated subscription set.
+    self._connection.invalidate_state()
 
   def close(self) -> None:
     """Closes the connection and runs all cleanup callbacks."""
