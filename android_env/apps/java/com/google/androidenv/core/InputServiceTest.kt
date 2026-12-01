@@ -18,12 +18,18 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
@@ -117,6 +123,173 @@ class InputServiceTest {
 
     assertThat(InputService.activePackage).isEqualTo("com.example.app")
     assertThat(InputService.activeActivity).isEqualTo("com.example.app.MainActivity")
+  }
+
+  @Test
+  fun onAccessibilityEvent_systemOverlays_preserveAppPackageAndAutoAcceptProjection() {
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = "com.tpcstld.twozerogame"
+        className = "com.tpcstld.twozerogame.MainActivity"
+      }
+    )
+
+    // System UI and framework window state events must not clobber the active app.
+    for ((sysPkg, sysCls) in
+      listOf(
+        "com.android.systemui" to "com.android.systemui.statusbar.StatusBar",
+        "android" to "com.android.internal.app.ResolverActivity",
+      )) {
+      service.onAccessibilityEvent(
+        AccessibilityEvent().apply {
+          eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+          packageName = sysPkg
+          className = sysCls
+        }
+      )
+      assertThat(InputService.activePackage).isEqualTo("com.tpcstld.twozerogame")
+      assertThat(InputService.activeActivity).isEqualTo("com.tpcstld.twozerogame.MainActivity")
+    }
+
+    // MediaProjection permission dialog on com.android.systemui still auto-clicks "Start now"
+    // without overwriting activePackage / activeActivity.
+    val startNowBtn = mock<AccessibilityNodeInfo>()
+    whenever(startNowBtn.isClickable).doReturn(true)
+    whenever(startNowBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)).doReturn(true)
+    val dialogRoot = mock<AccessibilityNodeInfo>()
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start now")).doReturn(listOf(startNowBtn))
+    shadowService.setRootInActiveWindow(dialogRoot)
+
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = "com.android.systemui"
+        className = "com.android.systemui.media.MediaProjectionPermissionActivity"
+      }
+    )
+
+    verify(startNowBtn).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    assertThat(InputService.activePackage).isEqualTo("com.tpcstld.twozerogame")
+    assertThat(InputService.activeActivity).isEqualTo("com.tpcstld.twozerogame.MainActivity")
+  }
+
+  @Test
+  fun resolveActivePackage_prefersFocusedAppWindowAndFallsBackCleanly() {
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = "com.tpcstld.twozerogame"
+        className = "com.tpcstld.twozerogame.MainActivity"
+      }
+    )
+
+    val injector = SystemGestureInjector()
+
+    fun buildWindow(
+      type: Int,
+      pkg: String?,
+      active: Boolean = false,
+      focused: Boolean = false,
+    ): AccessibilityWindowInfo {
+      @Suppress("DEPRECATION") val win = AccessibilityWindowInfo.obtain()
+      val shadowWin = shadowOf(win)
+      shadowWin.setType(type)
+      shadowWin.setActive(active)
+      shadowWin.setFocused(focused)
+      if (pkg != null) {
+        shadowWin.setRoot(AccessibilityNodeInfo().apply { packageName = pkg })
+      }
+      return win
+    }
+
+    // 1. Active/focused TYPE_APPLICATION window wins over systemui, background app, and stale
+    // activePackage.
+    shadowService.setWindows(
+      listOf(
+        buildWindow(AccessibilityWindowInfo.TYPE_SYSTEM, "com.android.systemui", active = true),
+        buildWindow(AccessibilityWindowInfo.TYPE_APPLICATION, "com.background.app"),
+        buildWindow(
+          AccessibilityWindowInfo.TYPE_APPLICATION,
+          "name.boyle.chris.sgtpuzzles",
+          focused = true,
+        ),
+      )
+    )
+    assertThat(injector.getActivePackage()).isEqualTo("name.boyle.chris.sgtpuzzles")
+
+    // 2. Non-focused TYPE_APPLICATION window is used when systemui temporarily holds window focus.
+    shadowService.setWindows(
+      listOf(
+        buildWindow(AccessibilityWindowInfo.TYPE_SYSTEM, "com.android.systemui", active = true),
+        buildWindow(AccessibilityWindowInfo.TYPE_APPLICATION, "name.boyle.chris.sgtpuzzles"),
+      )
+    )
+    assertThat(injector.getActivePackage()).isEqualTo("name.boyle.chris.sgtpuzzles")
+
+    // 3. Falls back to rootInActiveWindow when windows only contain ignored system packages.
+    shadowService.setWindows(
+      listOf(buildWindow(AccessibilityWindowInfo.TYPE_APPLICATION, "android", active = true))
+    )
+    shadowService.setRootInActiveWindow(
+      AccessibilityNodeInfo().apply { packageName = "com.calculator.live" }
+    )
+    assertThat(injector.getActivePackage()).isEqualTo("com.calculator.live")
+
+    // 4. Falls back to activePackage when rootInActiveWindow is com.android.systemui or unbound.
+    shadowService.setWindows(emptyList())
+    shadowService.setRootInActiveWindow(
+      AccessibilityNodeInfo().apply { packageName = "com.android.systemui" }
+    )
+    assertThat(injector.getActivePackage()).isEqualTo("com.tpcstld.twozerogame")
+
+    val instanceField = InputService::class.java.getDeclaredField("instance")
+    instanceField.isAccessible = true
+    instanceField.set(null, null)
+    assertThat(injector.getActivePackage()).isEqualTo("com.tpcstld.twozerogame")
+  }
+
+  @Test
+  fun onAccessibilityEvent_windowStateChanged_nullPackageUpdatesActiveActivityOnly() {
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = "com.tpcstld.twozerogame"
+        className = "com.tpcstld.twozerogame.MainActivity"
+      }
+    )
+
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = null
+        className = "com.tpcstld.twozerogame.SettingsActivity"
+      }
+    )
+
+    assertThat(InputService.activePackage).isEqualTo("com.tpcstld.twozerogame")
+    assertThat(InputService.activeActivity).isEqualTo("com.tpcstld.twozerogame.SettingsActivity")
+  }
+
+  @Test
+  fun resolveActivePackage_recoversFromWindowAccessExceptions() {
+    val throwingRoot = mock<AccessibilityNodeInfo>()
+    whenever(throwingRoot.packageName).doThrow(RuntimeException("stale window"))
+    @Suppress("DEPRECATION") val staleWindow = AccessibilityWindowInfo.obtain()
+    val shadowStale = shadowOf(staleWindow)
+    shadowStale.setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+    shadowStale.setRoot(throwingRoot)
+
+    @Suppress("DEPRECATION") val validWindow = AccessibilityWindowInfo.obtain()
+    val shadowValid = shadowOf(validWindow)
+    shadowValid.setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+    shadowValid.setFocused(true)
+    shadowValid.setRoot(
+      AccessibilityNodeInfo().apply { packageName = "name.boyle.chris.sgtpuzzles" }
+    )
+
+    shadowService.setWindows(listOf(staleWindow, validWindow))
+    assertThat(service.resolveActivePackage()).isEqualTo("name.boyle.chris.sgtpuzzles")
   }
 
   @Test

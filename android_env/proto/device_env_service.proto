@@ -297,6 +297,9 @@ message ServerMessage {
     // Error details if an operation failed on the server.
     ErrorResponse error = 2;
   }
+  // True when emitted in direct response to a ClientMessage.get_state request
+  // rather than the periodic background stream.
+  bool is_get_state_response = 3;
 }
 
 // Details of an error encountered on the server.
