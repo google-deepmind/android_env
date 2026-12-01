@@ -42,11 +42,11 @@ import androidx.core.content.IntentCompat
 /** A Service to project the screen and capture screenshots in the background. */
 class ScreenShareService : Service() {
 
+  data class DisplayDimensions(val width: Int = -1, val height: Int = -1, val density: Int = -1)
+
   private var mediaProjection: MediaProjectionWrapper? = null
   private var virtualDisplay: VirtualDisplayWrapper? = null
-  private var displayDensity: Int = -1
-  private var displayWidth: Int = -1
-  private var displayHeight: Int = -1
+  @Volatile private var displayDimensions: DisplayDimensions = DisplayDimensions()
   private var displayRowStride: Int = -1
   private var imageReader: ImageReader? = null
   private var server: AndroidDeviceEnvWebSocketServer? = null
@@ -129,11 +129,17 @@ class ScreenShareService : Service() {
 
   fun getMediaProjection(): MediaProjectionWrapper? = mediaProjection
 
-  fun width(): Int = displayWidth
+  fun displayDimensions(): DisplayDimensions = displayDimensions
 
-  fun height(): Int = displayHeight
+  internal fun setDisplayDimensionsForTesting(dims: DisplayDimensions) {
+    displayDimensions = dims
+  }
 
-  fun density(): Int = displayDensity
+  fun width(): Int = displayDimensions.width
+
+  fun height(): Int = displayDimensions.height
+
+  fun density(): Int = displayDimensions.density
 
   fun rowStride(): Int = displayRowStride
 
@@ -148,15 +154,16 @@ class ScreenShareService : Service() {
     val metrics = DisplayMetrics()
     wm?.defaultDisplay?.getRealMetrics(metrics)
 
-    displayDensity =
+    val density =
       if (metrics.densityDpi > 0) metrics.densityDpi
       else Resources.getSystem().displayMetrics.densityDpi
-    displayWidth =
+    val width =
       if (metrics.widthPixels > 0) metrics.widthPixels
       else Resources.getSystem().displayMetrics.widthPixels
-    displayHeight =
+    val height =
       if (metrics.heightPixels > 0) metrics.heightPixels
       else Resources.getSystem().displayMetrics.heightPixels
+    displayDimensions = DisplayDimensions(width = width, height = height, density = density)
 
     proj.registerCallback(
       object : MediaProjection.Callback() {
@@ -262,22 +269,18 @@ class ScreenShareService : Service() {
   }
 
   private fun createVirtualDisplay() {
+    val dims = displayDimensions
     imageReader =
-      ImageReader.newInstance(
-        displayWidth,
-        displayHeight,
-        PixelFormat.RGBA_8888,
-        /* maxImages = */ 2,
-      )
+      ImageReader.newInstance(dims.width, dims.height, PixelFormat.RGBA_8888, /* maxImages= */ 2)
     val flags =
       DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
         DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
     virtualDisplay =
       mediaProjection?.createVirtualDisplay(
         "androidenv_screen",
-        displayWidth,
-        displayHeight,
-        displayDensity,
+        dims.width,
+        dims.height,
+        dims.density,
         flags,
         imageReader?.surface,
         null,
@@ -289,6 +292,7 @@ class ScreenShareService : Service() {
   private val onImageAvailableListener = ImageReader.OnImageAvailableListener { reader ->
     val image: Image = reader?.acquireLatestImage() ?: return@OnImageAvailableListener
     try {
+      val dims = displayDimensions
       val plane = image.planes[0]
       displayRowStride = plane.rowStride
       val buffer = plane.buffer
@@ -298,8 +302,8 @@ class ScreenShareService : Service() {
       latestImageTimestampUs = System.nanoTime() / 1000
       frameListener?.onFrameCaptured(
         bytes,
-        displayWidth,
-        displayHeight,
+        dims.width,
+        dims.height,
         displayRowStride,
         latestImageTimestampUs,
       )

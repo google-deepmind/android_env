@@ -147,6 +147,30 @@ class AndroidDeviceTest(absltest.TestCase):
     self.assertTrue(sent_msg.HasField('update_subscriptions'))
     self.assertCountEqual(sent_msg.update_subscriptions.active_signals, signals)
 
+  def test_update_subscriptions_invalidates_cached_state(self):
+    device = android_device.AndroidDevice(connection=self._mock_connection)
+    self._mock_connection.reset_mock()
+
+    device.update_subscriptions(
+        {device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT}
+    )
+
+    self._mock_connection.invalidate_state.assert_called_once()
+    self._mock_connection.get_device_state.assert_not_called()
+    call_names = [call[0] for call in self._mock_connection.method_calls]
+    self.assertLess(
+        call_names.index('send_message'),
+        call_names.index('invalidate_state'),
+    )
+
+  def test_invalidate_state_delegates_to_connection(self):
+    device = android_device.AndroidDevice(connection=self._mock_connection)
+    self._mock_connection.reset_mock()
+
+    device.invalidate_state()
+
+    self._mock_connection.invalidate_state.assert_called_once()
+
   def test_close_runs_callbacks(self):
     cb1 = mock.MagicMock()
     cb2 = mock.MagicMock()
@@ -203,6 +227,7 @@ class AndroidDeviceTest(absltest.TestCase):
     mock_parser.parse.return_value = adb_pb2.AdbResponse()
     res = device.execute_adb_call(req)
     mock_parser.parse.assert_called_once_with(req)
+    self._mock_connection.invalidate_state.assert_not_called()
     self.assertIsInstance(res, adb_pb2.AdbResponse)
 
   def test_execute_adb_call_without_adb_call_parser_raises(self):

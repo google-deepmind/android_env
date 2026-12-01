@@ -153,6 +153,9 @@ class AndroidEnv(env_interface.AndroidEnvInterface):
     """Resets the environment."""
     logging.info('Resetting AndroidEnv...')
     self._latest_pixels = None
+    # Drop cached stream state so reset awaits a post-transition frame after any
+    # preceding task setup/reset steps.
+    self._device.invalidate_state()
     self._latest_state = self._device.get_state()
     obs = self._build_observation(self._latest_state, timedelta_us=0)
     self._latest_observation_time = time.time()
