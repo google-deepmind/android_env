@@ -291,6 +291,9 @@ class AdbCallParser:
         with tempfile.NamedTemporaryFile(**kwargs) as f:
           fpath = f.name
           f.write(install_apk.blob.contents)
+          # Flush the contents to disk before `adb install` reads the file,
+          # otherwise the installer may see an empty or truncated APK.
+          f.flush()
 
           response, _ = self._execute_command(
               ['install', '-r', '-t', '-g', fpath], timeout=timeout

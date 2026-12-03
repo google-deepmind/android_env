@@ -107,8 +107,32 @@ class AdbCallParserTest(parameterized.TestCase):
         mock.call(**expected_tempfile_kwargs),  # Constructor
         mock.call().__enter__(),  # Enter context
         mock.call().__enter__().write(blob_content),  # Call write function
+        mock.call().__enter__().flush(),  # Flush contents to disk
         mock.call().__exit__(None, None, None),  # Exit context
     ])
+
+  def test_install_apk_from_blob_flushed_before_install(self):
+    """The APK blob must be on disk when `adb install` reads the temp file."""
+    adb = mock.create_autospec(adb_controller.AdbController)
+    parser = adb_call_parser.AdbCallParser(adb)
+    request = adb_pb2.AdbRequest()
+    blob_content = b'PK\x03\x04fake apk content'
+    request.install_apk.blob.contents = blob_content
+
+    installed_apk_bytes = []
+
+    def _fake_install(command, timeout=None):
+      del timeout
+      # Simulate `adb install` reading the temp file from disk.
+      with open(command[-1], 'rb') as f:
+        installed_apk_bytes.append(f.read())
+      return b'Success'
+
+    adb.execute_command.side_effect = _fake_install
+
+    response = parser.parse(request)
+    self.assertEqual(response.status, adb_pb2.AdbResponse.Status.OK)
+    self.assertEqual(installed_apk_bytes, [blob_content])
 
   def test_start_activity_empty_full_activity(self):
     """A start_activity command should always have a nonempty activity."""
