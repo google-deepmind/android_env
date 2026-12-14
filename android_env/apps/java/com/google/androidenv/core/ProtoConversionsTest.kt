@@ -21,6 +21,8 @@ import com.androidenv.proto.DeviceSignal as ProtoDeviceSignal
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
@@ -243,46 +245,99 @@ class ProtoConversionsTest {
   }
 
   @Test
-  fun testCoreDeviceStateToProto_withScreenShareServiceSettings() {
-    val controller =
-      org.robolectric.Robolectric.buildService(ScreenShareService::class.java).create()
-    val service = controller.get()
-    service.activeVideoMime = android.media.MediaFormat.MIMETYPE_VIDEO_HEVC
-    service.activeVideoWidth = 1920
-    service.activeVideoHeight = 1080
+  fun testCoreDeviceStateToProto_withScreenShareServiceSettings_omitsUnmeasuredDimensions() {
+    var controller: ServiceController<ScreenShareService>? = null
+    try {
+      controller = Robolectric.buildService(ScreenShareService::class.java).create()
+      val service = controller.get()
+      val coreState =
+        DeviceState(
+          screenshot = StreamedSignal.empty(),
+          accessibilityRoot = StreamedSignal.empty(),
+          accessibilityEvents = StreamedSignal.empty(),
+          activePackage = StreamedSignal.empty(),
+          activeActivity = StreamedSignal.empty(),
+          systemLogs = StreamedSignal.empty(),
+          runningProcesses = StreamedSignal.empty(),
+          deviceSettings = StreamedSignal.empty(),
+          accelerometer = StreamedSignal.empty(),
+          gyroscope = StreamedSignal.empty(),
+          magnetometer = StreamedSignal.empty(),
+          barometer = StreamedSignal.empty(),
+          ambientTemp = StreamedSignal.empty(),
+          lightLevel = StreamedSignal.empty(),
+          proximity = StreamedSignal.empty(),
+          locationGps = StreamedSignal.empty(),
+          heartRate = StreamedSignal.empty(),
+          audioOutput = StreamedSignal.empty(),
+          snapshotTimestampUs = 9999L,
+        )
 
-    val coreState =
-      DeviceState(
-        screenshot = StreamedSignal.empty(),
-        accessibilityRoot = StreamedSignal.empty(),
-        accessibilityEvents = StreamedSignal.empty(),
-        activePackage = StreamedSignal.empty(),
-        activeActivity = StreamedSignal.empty(),
-        systemLogs = StreamedSignal.empty(),
-        runningProcesses = StreamedSignal.empty(),
-        deviceSettings = StreamedSignal.empty(),
-        accelerometer = StreamedSignal.empty(),
-        gyroscope = StreamedSignal.empty(),
-        magnetometer = StreamedSignal.empty(),
-        barometer = StreamedSignal.empty(),
-        ambientTemp = StreamedSignal.empty(),
-        lightLevel = StreamedSignal.empty(),
-        proximity = StreamedSignal.empty(),
-        locationGps = StreamedSignal.empty(),
-        heartRate = StreamedSignal.empty(),
-        audioOutput = StreamedSignal.empty(),
-        snapshotTimestampUs = 9999L,
+      val protoState = with(ProtoConversions) { coreState.toProto() }
+
+      val protoSettings =
+        protoState.signalsList.find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS }
+      assertThat(protoSettings).isNotNull()
+      val entries = protoSettings!!.deviceSettings.entriesMap
+      assertThat(entries).containsKey("device_time_ms")
+      assertThat(entries).doesNotContainKey("video_codec")
+      assertThat(entries).doesNotContainKey("video_width")
+      assertThat(entries).doesNotContainKey("video_height")
+      assertThat(entries).doesNotContainKey("display_width")
+      assertThat(entries).doesNotContainKey("display_height")
+      assertThat(entries).doesNotContainKey("display_density")
+
+      // Asymmetric non-positive width or height with positive density must omit all projection
+      // fields.
+      for (asymmetricDims in
+        listOf(
+          ScreenShareService.DisplayDimensions(width = 1080, height = 0, density = 420),
+          ScreenShareService.DisplayDimensions(width = 0, height = 2424, density = 420),
+        )) {
+        service.setDisplayDimensionsForTesting(asymmetricDims)
+        val asymmetricEntries =
+          with(ProtoConversions) { coreState.toProto() }
+            .signalsList
+            .find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS }!!
+            .deviceSettings
+            .entriesMap
+        assertThat(asymmetricEntries).doesNotContainKey("display_width")
+        assertThat(asymmetricEntries).doesNotContainKey("display_height")
+        assertThat(asymmetricEntries).doesNotContainKey("display_density")
+      }
+
+      // Populate positive dimensions with zero density and verify display_density is omitted.
+      service.setDisplayDimensionsForTesting(
+        ScreenShareService.DisplayDimensions(width = 1080, height = 2424, density = 0)
       )
 
-    val protoState = with(ProtoConversions) { coreState.toProto() }
+      val noDensityProto = with(ProtoConversions) { coreState.toProto() }
+      val noDensityEntries =
+        noDensityProto.signalsList
+          .find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS }!!
+          .deviceSettings
+          .entriesMap
+      assertThat(noDensityEntries["display_width"]).isEqualTo("1080")
+      assertThat(noDensityEntries["display_height"]).isEqualTo("2424")
+      assertThat(noDensityEntries).doesNotContainKey("display_density")
 
-    val protoSettings =
-      protoState.signalsList.find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS }
-    assertThat(protoSettings).isNotNull()
-    val entries = protoSettings!!.deviceSettings.entriesMap
-    assertThat(entries["video_codec"]).isEqualTo("h265")
-    assertThat(entries["video_width"]).isEqualTo("1920")
-    assertThat(entries["video_height"]).isEqualTo("1080")
+      // Populate display density and verify all three projection metrics are reported.
+      service.setDisplayDimensionsForTesting(
+        ScreenShareService.DisplayDimensions(width = 1080, height = 2424, density = 420)
+      )
+
+      val measuredProto = with(ProtoConversions) { coreState.toProto() }
+      val measuredSettings =
+        measuredProto.signalsList.find {
+          it.type == ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS
+        }!!
+      val measuredEntries = measuredSettings.deviceSettings.entriesMap
+      assertThat(measuredEntries["display_width"]).isEqualTo("1080")
+      assertThat(measuredEntries["display_height"]).isEqualTo("2424")
+      assertThat(measuredEntries["display_density"]).isEqualTo("420")
+    } finally {
+      controller?.destroy()
+    }
   }
 
   @Test
@@ -337,4 +392,3 @@ class ProtoConversionsTest {
     assertThat(protoBattery.batteryPower.energyCounterNwh).isEqualTo(12_000_000_000L)
   }
 }
-

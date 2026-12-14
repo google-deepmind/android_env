@@ -19,6 +19,8 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.media.Image
+import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
@@ -27,11 +29,14 @@ import android.os.IInterface
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import java.nio.ByteBuffer
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -80,6 +85,7 @@ class ScreenShareServiceTest {
     val service = serviceController!!.create().get()
     assertThat(service.width()).isEqualTo(-1)
     assertThat(service.height()).isEqualTo(-1)
+    assertThat(service.density()).isEqualTo(-1)
     assertThat(service.rowStride()).isEqualTo(-1)
   }
 
@@ -131,6 +137,139 @@ class ScreenShareServiceTest {
     controller.create().startCommand(0, 1)
 
     assertThat(service.getMediaProjection()).isEqualTo(mockMediaProjection)
+    assertThat(service.width()).isGreaterThan(0)
+    assertThat(service.height()).isGreaterThan(0)
+    assertThat(service.density()).isGreaterThan(0)
+    assertThat(service.displayDimensions())
+      .isEqualTo(
+        ScreenShareService.DisplayDimensions(
+          width = service.width(),
+          height = service.height(),
+          density = service.density(),
+        )
+      )
+    verify(mockMediaProjection)
+      .createVirtualDisplay(
+        eq("androidenv_screen"),
+        eq(service.width()),
+        eq(service.height()),
+        eq(service.density()),
+        any(),
+        anyOrNull(),
+        anyOrNull(),
+        anyOrNull(),
+      )
+  }
+
+  @Test
+  fun displayDimensions_afterSetForTesting_updatesGetters() {
+    serviceController = Robolectric.buildService(ScreenShareService::class.java)
+    val service = serviceController!!.create().get()
+    val dims = ScreenShareService.DisplayDimensions(width = 1080, height = 2404, density = 420)
+
+    service.setDisplayDimensionsForTesting(dims)
+
+    assertThat(service.width()).isEqualTo(1080)
+    assertThat(service.height()).isEqualTo(2404)
+    assertThat(service.density()).isEqualTo(420)
+    assertThat(service.displayDimensions()).isEqualTo(dims)
+  }
+
+  @Test
+  fun startProjection_registersStopCallbackAndReleasesResources() {
+    val mockVirtualDisplay = mock<VirtualDisplayWrapper>()
+    val mockMediaProjection = mock<MediaProjectionWrapper>()
+    whenever(
+        mockMediaProjection.createVirtualDisplay(
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+          anyOrNull(),
+          anyOrNull(),
+          anyOrNull(),
+        )
+      )
+      .doReturn(mockVirtualDisplay)
+    val mockMediaProjectionManager = mock<MediaProjectionManagerWrapper>()
+    whenever(mockMediaProjectionManager.getMediaProjection(eq(Activity.RESULT_OK), any()))
+      .doReturn(mockMediaProjection)
+
+    val intent =
+      Intent(context, ScreenShareService::class.java).apply {
+        putExtra("ACTION", "START")
+        putExtra("RESULT_CODE", Activity.RESULT_OK)
+        putExtra("DATA", Intent("data"))
+      }
+    val controller = Robolectric.buildService(ScreenShareService::class.java, intent)
+    val service = controller.get()
+    service.mediaProjectionManagerWrapper = mockMediaProjectionManager
+    serviceController = controller
+
+    controller.create().startCommand(0, 1)
+
+    val callbackCaptor = argumentCaptor<MediaProjection.Callback>()
+    verify(mockMediaProjection).registerCallback(callbackCaptor.capture(), anyOrNull())
+    callbackCaptor.firstValue.onStop()
+
+    verify(mockVirtualDisplay).release()
+    assertThat(service.getMediaProjection()).isNull()
+  }
+
+  @Test
+  fun onImageAvailableListener_capturesLatestFrameWithCurrentDimensions() {
+    serviceController = Robolectric.buildService(ScreenShareService::class.java)
+    val service = serviceController!!.create().get()
+    service.setDisplayDimensionsForTesting(
+      ScreenShareService.DisplayDimensions(width = 2, height = 2, density = 320)
+    )
+
+    var capturedBytes: ByteArray? = null
+    var capturedWidth = -1
+    var capturedHeight = -1
+    var capturedStride = -1
+    var capturedTimestamp = -1L
+    service.frameListener =
+      object : ScreenShareService.ScreenCaptureListener {
+        override fun onFrameCaptured(
+          rgbaBytes: ByteArray,
+          width: Int,
+          height: Int,
+          rowStride: Int,
+          timestampUs: Long,
+        ) {
+          capturedBytes = rgbaBytes
+          capturedWidth = width
+          capturedHeight = height
+          capturedStride = rowStride
+          capturedTimestamp = timestampUs
+        }
+      }
+
+    val expectedBytes = byteArrayOf(1, 2, 3, 4)
+    val mockPlane = mock<Image.Plane>()
+    whenever(mockPlane.rowStride).doReturn(8)
+    whenever(mockPlane.buffer).doReturn(ByteBuffer.wrap(expectedBytes))
+    val mockImage = mock<Image>()
+    whenever(mockImage.planes).doReturn(arrayOf(mockPlane))
+    val mockReader = mock<ImageReader>()
+    whenever(mockReader.acquireLatestImage()).doReturn(mockImage)
+
+    val listenerField = ScreenShareService::class.java.getDeclaredField("onImageAvailableListener")
+    listenerField.isAccessible = true
+    val listener = listenerField.get(service) as ImageReader.OnImageAvailableListener
+    listener.onImageAvailable(mockReader)
+
+    verify(mockImage).close()
+    assertThat(service.latestScreenshot()).isEqualTo(expectedBytes)
+    assertThat(service.latestScreenshotTimestampUs()).isGreaterThan(0L)
+    assertThat(service.rowStride()).isEqualTo(8)
+    assertThat(capturedBytes).isEqualTo(expectedBytes)
+    assertThat(capturedWidth).isEqualTo(2)
+    assertThat(capturedHeight).isEqualTo(2)
+    assertThat(capturedStride).isEqualTo(8)
+    assertThat(capturedTimestamp).isGreaterThan(0L)
   }
 
   @Test
