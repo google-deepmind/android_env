@@ -19,6 +19,7 @@ import android.accessibilityservice.GestureDescription
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * AccessibilityService that handles action injection (gestures) and accessibility tree gathering.
@@ -70,11 +71,18 @@ class InputService : AccessibilityService() {
     if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
       val pkg = event.packageName?.toString()
       val cls = event.className?.toString()
-      if (pkg != null) {
-        activePackage = pkg
-      }
-      if (cls != null) {
-        activeActivity = cls
+      when {
+        pkg != null && pkg !in IGNORED_ACTIVE_PACKAGES -> {
+          if (pkg.isNotEmpty()) {
+            activePackage = pkg
+          }
+          if (!cls.isNullOrEmpty()) {
+            activeActivity = cls
+          }
+        }
+        pkg == null && !cls.isNullOrEmpty() -> {
+          activeActivity = cls
+        }
       }
       if (
         pkg == "com.android.systemui" && cls?.contains("MediaProjectionPermissionActivity") == true
@@ -154,6 +162,47 @@ class InputService : AccessibilityService() {
     return rootInActiveWindow
   }
 
+  fun resolveActivePackage(): String {
+    val allWindows =
+      try {
+        windows
+      } catch (e: Exception) {
+        null
+      }
+    if (!allWindows.isNullOrEmpty()) {
+      var fallbackAppPkg: String? = null
+      for (w in allWindows) {
+        if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+        val pkg =
+          try {
+            w.root?.packageName?.toString()
+          } catch (e: Exception) {
+            null
+          }
+        if (pkg.isNullOrEmpty() || pkg in IGNORED_ACTIVE_PACKAGES) continue
+        if (w.isActive || w.isFocused) {
+          return pkg
+        }
+        if (fallbackAppPkg == null) {
+          fallbackAppPkg = pkg
+        }
+      }
+      if (fallbackAppPkg != null) {
+        return fallbackAppPkg
+      }
+    }
+    val rootPkg =
+      try {
+        rootInActiveWindow?.packageName?.toString()
+      } catch (e: Exception) {
+        null
+      }
+    if (!rootPkg.isNullOrEmpty() && rootPkg !in IGNORED_ACTIVE_PACKAGES) {
+      return rootPkg
+    }
+    return activePackage
+  }
+
   fun getRootNodes(): List<AccessibilityNodeInfo> {
     val roots = mutableListOf<AccessibilityNodeInfo>()
     val allWindows =
@@ -185,6 +234,7 @@ class InputService : AccessibilityService() {
 
   companion object {
     private const val TAG = "AndroidEnvInputService"
+    private val IGNORED_ACTIVE_PACKAGES = setOf("com.android.systemui", "android")
 
     @Volatile private var instance: InputService? = null
 

@@ -67,7 +67,11 @@ class SystemGestureInjector : GestureInjector {
   }
 
   override fun getActivePackage(): String {
-    return InputService.activePackage
+    return try {
+      InputService.getInstance().resolveActivePackage()
+    } catch (e: Exception) {
+      InputService.activePackage
+    }
   }
 
   override fun getActiveActivity(): String {
