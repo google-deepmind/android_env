@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Final
 
 from absl import logging
 from android_env.components import adb_controller as adb_control
@@ -35,6 +36,7 @@ _BUTTON_TO_KEYCODE = {
     adb_pb2.AdbRequest.PressButton.Button.BACK: 'KEYCODE_BACK',
     adb_pb2.AdbRequest.PressButton.Button.ENTER: 'KEYCODE_ENTER',
 }
+_MAX_TCP_PORT: Final[int] = 65535
 
 
 class AdbCallParser:
@@ -60,6 +62,7 @@ class AdbCallParser:
         'generic': self._handle_generic,
         'package_manager': self._handle_package_manager,
         'dumpsys': self._handle_dumpsys,
+        'port_forward': self._handle_port_forward,
     }
 
   def _execute_command(
@@ -965,4 +968,39 @@ class AdbCallParser:
     response, command_output = self._execute_command(cmd, timeout=timeout)
     response.dumpsys.output = command_output
 
+    return response
+
+  def _handle_port_forward(
+      self, request: adb_pb2.AdbRequest, timeout: float | None = None
+  ) -> adb_pb2.AdbResponse:
+    """Handles PortForwardRequest messages.
+
+    Args:
+      request: The request with `.port_forward`. A positive `local_port`
+        forwards that host port to `remote_port`; a negative `local_port`
+        removes the forward on host port `-local_port`.
+      timeout: Optional time limit in seconds, or None to use the AdbController
+        default timeout.
+
+    Returns:
+      An AdbResponse with the status populated.
+    """
+    local_port = request.port_forward.local_port
+    remote_port = request.port_forward.remote_port
+    if -_MAX_TCP_PORT <= local_port <= -1:
+      args = ['forward', '--remove', f'tcp:{-local_port}']
+    elif 1 <= local_port <= _MAX_TCP_PORT and 1 <= remote_port <= _MAX_TCP_PORT:
+      args = ['forward', f'tcp:{local_port}', f'tcp:{remote_port}']
+    else:
+      return adb_pb2.AdbResponse(
+          status=adb_pb2.AdbResponse.Status.FAILED_PRECONDITION,
+          error_message=(
+              'PortForwardRequest.local_port must be in '
+              f'[-{_MAX_TCP_PORT}, -1] or [1, {_MAX_TCP_PORT}], and '
+              f'remote_port must be in [1, {_MAX_TCP_PORT}] when forwarding. '
+              f'Got: local_port={local_port}, remote_port={remote_port}.'
+          ),
+      )
+
+    response, _ = self._execute_command(args, timeout=timeout)
     return response

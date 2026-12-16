@@ -18,6 +18,7 @@
 import contextlib
 import itertools
 import os
+import subprocess
 import time
 from unittest import mock
 
@@ -251,11 +252,14 @@ class AndroidDeviceLoaderTest(absltest.TestCase):
     )
     config = config_classes.AndroidDeviceConfig()
     config.device_connection.websocket_port = 12345
+    on_close_callbacks = []
 
     with mock.patch(
         'builtins.open', mock.mock_open(read_data=sample_textproto)
     ):
-      android_device_loader._prep_device(config, mock_parser)
+      android_device_loader._prep_device(
+          config, mock_parser, on_close_callbacks
+      )
 
     mock_interpreter_cls.assert_called_once_with(mock_parser)
     interpreter_instance = mock_interpreter_cls.return_value
@@ -278,14 +282,221 @@ class AndroidDeviceLoaderTest(absltest.TestCase):
         install_step.adb_request.install_apk.filesystem.path,
         '/path/to/server.apk',
     )
-    forward_step = [
-        s
-        for s in steps
-        if s.adb_request.HasField('generic')
-        and s.adb_request.generic.args
-        and s.adb_request.generic.args[0] == 'forward'
-    ][0]
-    self.assertIn('tcp:12345', forward_step.adb_request.generic.args)
+    forward_step = steps[-1]
+    self.assertTrue(forward_step.adb_request.HasField('port_forward'))
+    self.assertEqual(forward_step.adb_request.port_forward.local_port, 12345)
+    self.assertEqual(forward_step.adb_request.port_forward.remote_port, 8000)
+    self.assertEmpty(on_close_callbacks)
+
+  def _dynamic_port_config(
+      self, host: str = 'localhost', websocket_port: int = 0
+  ) -> config_classes.AndroidDeviceConfig:
+    return config_classes.AndroidDeviceConfig(
+        device_connection=config_classes.DeviceConnectionConfig(
+            host=host, websocket_port=websocket_port
+        ),
+        serial='device-1',
+        auto_setup=True,
+    )
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_dynamic_port_forwards_and_removes_on_close(
+      self, mock_interpreter_cls
+  ):
+    """Picks a free port, connects to it, and removes the forward once."""
+    for host in ('localhost', '127.0.0.1'):
+      with self.subTest(host=host):
+        self._mock_adb.execute_command.reset_mock()
+        self._mock_conn_init.reset_mock()
+        mock_interpreter_cls.reset_mock()
+        config = self._dynamic_port_config(host=host)
+
+        android_device_loader.load_android_device(config)
+
+        picked_port = config.device_connection.websocket_port
+        self.assertGreater(picked_port, 0)
+        self.assertLessEqual(picked_port, 65535)
+        forward_step = mock_interpreter_cls.return_value.interpret.call_args[0][
+            0
+        ][-1]
+        self.assertTrue(forward_step.adb_request.HasField('port_forward'))
+        self.assertEqual(
+            forward_step.adb_request.port_forward.local_port, picked_port
+        )
+        self.assertEqual(
+            forward_step.adb_request.port_forward.remote_port, 8000
+        )
+        self.assertEqual(
+            self._mock_conn_init.call_args[0][0].websocket_port, picked_port
+        )
+        on_close_cbs = self._mock_device_cls.call_args.kwargs[
+            'on_close_callbacks'
+        ]
+        self.assertLen(on_close_cbs, 1)
+        self._mock_adb.execute_command.assert_not_called()
+
+        on_close_cbs[0]()
+        on_close_cbs[0]()
+
+        self._mock_adb.execute_command.assert_called_once_with(
+            ['forward', '--remove', f'tcp:{picked_port}'], timeout=None
+        )
+        self.assertEqual(config.device_connection.websocket_port, 0)
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_dynamic_port_close_preserves_changed_config(
+      self, mock_interpreter_cls
+  ):
+    """Removes the picked forward once without overwriting a mutated port."""
+    del mock_interpreter_cls
+    config = self._dynamic_port_config()
+    android_device_loader.load_android_device(config)
+    picked_port = config.device_connection.websocket_port
+    on_close_cb = self._mock_device_cls.call_args.kwargs['on_close_callbacks'][
+        0
+    ]
+
+    mutated_port = 12345 if picked_port != 12345 else 12346
+    config.device_connection.websocket_port = mutated_port
+    on_close_cb()
+    on_close_cb()
+
+    self._mock_adb.execute_command.assert_called_once_with(
+        ['forward', '--remove', f'tcp:{picked_port}'], timeout=None
+    )
+    self.assertEqual(config.device_connection.websocket_port, mutated_port)
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_dynamic_port_close_handles_removal_errors(
+      self, mock_interpreter_cls
+  ):
+    """Logs or ignores removal failures and still resets websocket_port."""
+    del mock_interpreter_cls
+    for error in (
+        subprocess.CalledProcessError(
+            returncode=1, cmd='adb', output='listener not found'
+        ),
+        errors.AdbControllerError('no device'),
+        FileNotFoundError('adb not found'),
+    ):
+      with self.subTest(error=type(error).__name__):
+        self._mock_adb.execute_command.reset_mock(side_effect=True)
+        config = self._dynamic_port_config()
+        android_device_loader.load_android_device(config)
+        picked_port = config.device_connection.websocket_port
+        on_close_cb = self._mock_device_cls.call_args.kwargs[
+            'on_close_callbacks'
+        ][0]
+        self._mock_adb.execute_command.side_effect = error
+
+        with self.assertLogs(level='WARNING') as logs:
+          on_close_cb()
+
+        self._mock_adb.execute_command.assert_called_once_with(
+            ['forward', '--remove', f'tcp:{picked_port}'], timeout=None
+        )
+        self.assertEqual(config.device_connection.websocket_port, 0)
+        if isinstance(error, subprocess.CalledProcessError):
+          self.assertTrue(
+              any('listener not found' in msg for msg in logs.output)
+          )
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_invalid_websocket_port_raises(
+      self, mock_interpreter_cls
+  ):
+    """Rejects out-of-range websocket_port before running setup steps."""
+    for invalid_port in (-1, -8000, 65536):
+      with self.subTest(websocket_port=invalid_port):
+        with self.assertRaisesRegex(ValueError, 'websocket_port must be in'):
+          android_device_loader.load_android_device(
+              self._dynamic_port_config(websocket_port=invalid_port)
+          )
+
+    mock_interpreter_cls.assert_not_called()
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_dynamic_port_setup_failure_keeps_config_dynamic(
+      self, mock_interpreter_cls
+  ):
+    """Leaves websocket_port at 0 when setup steps fail before returning."""
+    mock_interpreter_cls.return_value.interpret.side_effect = (
+        errors.StepCommandError('setup failed')
+    )
+    config = self._dynamic_port_config()
+
+    with self.assertRaises(errors.StepCommandError):
+      android_device_loader.load_android_device(config)
+
+    self.assertEqual(config.device_connection.websocket_port, 0)
+    self._mock_adb.execute_command.assert_not_called()
+    self._mock_device_cls.assert_not_called()
+
+  @mock.patch.object(
+      setup_step_interpreter, 'SetupStepInterpreter', autospec=True
+  )
+  def test_load_android_device_dynamic_port_connect_failure_removes_forward(
+      self, mock_interpreter_cls
+  ):
+    """Removes the forward and resets websocket_port if connecting fails."""
+    self._mock_conn_init.side_effect = RuntimeError('conn failed')
+    config = self._dynamic_port_config()
+
+    with mock.patch.object(
+        time, 'time', side_effect=itertools.count(100.0, 10.0)
+    ):
+      with self.assertRaisesRegex(RuntimeError, 'conn failed'):
+        android_device_loader.load_android_device(config)
+
+    picked_port = mock_interpreter_cls.return_value.interpret.call_args[0][0][
+        -1
+    ].adb_request.port_forward.local_port
+    self.assertGreater(picked_port, 0)
+    forward_calls = [
+        call
+        for call in self._mock_adb.execute_command.call_args_list
+        if call.args[0][0] == 'forward'
+    ]
+    self.assertEqual(
+        forward_calls,
+        [
+            mock.call(
+                ['forward', '--remove', f'tcp:{picked_port}'], timeout=None
+            )
+        ],
+    )
+    self.assertEqual(config.device_connection.websocket_port, 0)
+
+  def test_load_android_device_dynamic_port_without_local_auto_setup_raises(
+      self,
+  ):
+    """Rejects websocket_port=0 unless auto_setup targets localhost."""
+    for host, auto_setup in (('localhost', False), ('192.168.1.50', True)):
+      with self.subTest(host=host, auto_setup=auto_setup):
+        config = config_classes.AndroidDeviceConfig(
+            device_connection=config_classes.DeviceConnectionConfig(
+                host=host, websocket_port=0
+            ),
+            serial='device-1',
+            auto_setup=auto_setup,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, 'websocket_port=0 requires auto_setup=True'
+        ):
+          android_device_loader.load_android_device(config)
+
+    self._mock_conn_init.assert_not_called()
 
   def test_connect_to_device_polls_before_restarting_activity(self):
     self._mock_conn_init.side_effect = [
@@ -396,7 +607,7 @@ class AndroidDeviceLoaderTest(absltest.TestCase):
     with mock.patch(
         'builtins.open', mock.mock_open(read_data=sample_textproto)
     ):
-      android_device_loader._prep_device(config, mock_parser)
+      android_device_loader._prep_device(config, mock_parser, [])
 
     interpreter_instance = mock_interpreter_cls.return_value
     steps = interpreter_instance.interpret.call_args[0][0]

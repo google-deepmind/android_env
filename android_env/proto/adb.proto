@@ -286,6 +286,19 @@ message AdbRequest {
     repeated string skip_services = 9;
   }
 
+  // Forwards a host TCP port to a device TCP port via `adb forward`, or removes
+  // an existing forward.
+  message PortForwardRequest {
+    // Host TCP port. A value in [1, 65535] forwards `tcp:<local_port>` to
+    // `tcp:<remote_port>`, replacing any existing forward on that host port. A
+    // value in [-65535, -1] removes the forward on host port
+    // `tcp:<-local_port>`, failing if no forward exists on that port.
+    int32 local_port = 1;
+
+    // Device TCP port in [1, 65535]. Ignored when removing a forward.
+    int32 remote_port = 2;
+  }
+
   oneof command {
     InstallApk install_apk = 1;
     StartActivity start_activity = 2;
@@ -304,6 +317,7 @@ message AdbRequest {
     PackageManagerRequest package_manager = 23;
     DumpsysRequest dumpsys = 26;
     SendBroadcast send_broadcast = 25;
+    PortForwardRequest port_forward = 27;
   }
 
   // Optional (soft) deadline in seconds for completing this command.

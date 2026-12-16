@@ -1210,6 +1210,99 @@ package:com.another.great.thingie
     adb.execute_command.assert_called_once_with(
         ['shell', 'dumpsys', 'window', '--proto'], timeout=None)
 
+  @parameterized.named_parameters(
+      ('typical', 12345, 8000, 5.0),
+      ('max_local_min_remote', 65535, 1, None),
+      ('min_local_max_remote', 1, 65535, None),
+  )
+  def test_port_forward_success(
+      self, local_port: int, remote_port: int, timeout_sec: float | None
+  ):
+    adb = mock.create_autospec(adb_controller.AdbController, instance=True)
+    adb.execute_command.return_value = b''
+    parser = adb_call_parser.AdbCallParser(adb)
+    request = adb_pb2.AdbRequest(
+        port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+            local_port=local_port, remote_port=remote_port
+        ),
+        timeout_sec=timeout_sec or 0.0,
+    )
+
+    response = parser.parse(request)
+
+    self.assertEqual(response.status, adb_pb2.AdbResponse.Status.OK)
+    self.assertEmpty(response.error_message)
+    adb.execute_command.assert_called_once_with(
+        ['forward', f'tcp:{local_port}', f'tcp:{remote_port}'],
+        timeout=timeout_sec,
+    )
+
+  @parameterized.named_parameters(
+      ('typical', -12345, 12345),
+      ('min', -1, 1),
+      ('max', -65535, 65535),
+  )
+  def test_port_forward_negative_local_port_removes_forward(
+      self, local_port: int, removed_port: int
+  ):
+    adb = mock.create_autospec(adb_controller.AdbController, instance=True)
+    adb.execute_command.return_value = b''
+    parser = adb_call_parser.AdbCallParser(adb)
+    request = adb_pb2.AdbRequest(
+        port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+            local_port=local_port
+        )
+    )
+
+    response = parser.parse(request)
+
+    self.assertEqual(response.status, adb_pb2.AdbResponse.Status.OK)
+    adb.execute_command.assert_called_once_with(
+        ['forward', '--remove', f'tcp:{removed_port}'], timeout=None
+    )
+
+  @parameterized.named_parameters(
+      ('zero_local', 0, 8000),
+      ('local_above_max', 65536, 8000),
+      ('local_below_min', -65536, 0),
+      ('zero_remote', 8000, 0),
+      ('negative_remote', 8000, -1),
+      ('remote_above_max', 8000, 65536),
+  )
+  def test_port_forward_invalid_ports(self, local_port: int, remote_port: int):
+    adb = mock.create_autospec(adb_controller.AdbController, instance=True)
+    parser = adb_call_parser.AdbCallParser(adb)
+    request = adb_pb2.AdbRequest(
+        port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+            local_port=local_port, remote_port=remote_port
+        )
+    )
+
+    response = parser.parse(request)
+
+    self.assertEqual(
+        response.status, adb_pb2.AdbResponse.Status.FAILED_PRECONDITION
+    )
+    self.assertNotEmpty(response.error_message)
+    adb.execute_command.assert_not_called()
+
+  def test_port_forward_adb_error(self):
+    adb = mock.create_autospec(adb_controller.AdbController, instance=True)
+    adb.execute_command.side_effect = subprocess.CalledProcessError(
+        returncode=1, cmd='adb', output='error: cannot bind listener'
+    )
+    parser = adb_call_parser.AdbCallParser(adb)
+    request = adb_pb2.AdbRequest(
+        port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+            local_port=8000, remote_port=8000
+        )
+    )
+
+    response = parser.parse(request)
+
+    self.assertEqual(response.status, adb_pb2.AdbResponse.Status.ADB_ERROR)
+    self.assertIn('cannot bind listener', response.error_message)
+
 
 if __name__ == '__main__':
   absltest.main()

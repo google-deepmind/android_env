@@ -15,9 +15,10 @@
 
 """Loader function for creating an AndroidDevice instance."""
 
+from collections.abc import Callable
 import os
 import time
-from typing import Any
+from typing import Any, Final
 
 from absl import logging
 from android_env.components import adb_call_parser
@@ -33,6 +34,8 @@ from android_env.proto import adb_pb2
 from android_env.proto import task_pb2
 from google.protobuf import text_format
 import portpicker
+
+_MAX_TCP_PORT: Final[int] = 65535
 
 
 def _prepare_emulator_configs(
@@ -147,7 +150,12 @@ def load_android_device(
         'localhost',
         '127.0.0.1',
     ):
-      _prep_device(config, parser)
+      _prep_device(config, parser, on_close_callbacks)
+    elif config.device_connection.websocket_port == 0:
+      raise ValueError(
+          'websocket_port=0 requires auto_setup=True with host'
+          " 'localhost' or '127.0.0.1'."
+      )
 
     conn = _connect_to_device(config, adb)
     return android_device.AndroidDevice(
@@ -235,6 +243,7 @@ def _get_prep_steps_path() -> str:
 def _prep_device(
     config: config_classes.AndroidDeviceConfig,
     parser: adb_call_parser.AdbCallParser,
+    on_close_callbacks: list[Callable[[], None]],
 ) -> None:
   """Executes default setup steps on the device."""
   textproto_path = _get_prep_steps_path()
@@ -260,21 +269,57 @@ def _prep_device(
         ),
     )
 
+  local_port = config.device_connection.websocket_port
+  if not 0 <= local_port <= _MAX_TCP_PORT:
+    raise ValueError(
+        f'websocket_port must be in [0, {_MAX_TCP_PORT}]. Got: {local_port}.'
+    )
+  dynamic_port = local_port == 0
+  if dynamic_port:
+    local_port = portpicker.pick_unused_port()
   forward_ws_step = task_pb2.SetupStep(
       adb_request=adb_pb2.AdbRequest(
-          generic=adb_pb2.AdbRequest.GenericRequest(
-              args=[
-                  'forward',
-                  f'tcp:{config.device_connection.websocket_port}',
-                  'tcp:8000',
-              ]
+          port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+              local_port=local_port, remote_port=8000
           )
       )
   )
-  steps.insert(-2, forward_ws_step)
+  steps.append(forward_ws_step)
 
   interpreter = setup_step_interpreter.SetupStepInterpreter(parser)
   interpreter.interpret(steps)
+
+  if dynamic_port:
+    config.device_connection.websocket_port = local_port
+    removed = False
+
+    def _remove_port_forward() -> None:
+      nonlocal removed
+      if removed:
+        return
+      removed = True
+      if config.device_connection.websocket_port == local_port:
+        config.device_connection.websocket_port = 0
+      try:
+        response = parser.parse(
+            adb_pb2.AdbRequest(
+                port_forward=adb_pb2.AdbRequest.PortForwardRequest(
+                    local_port=-local_port
+                )
+            )
+        )
+      except (errors.AdbControllerError, OSError):
+        logging.exception('Failed to remove ADB forward tcp:%d.', local_port)
+      else:
+        if response.status != adb_pb2.AdbResponse.Status.OK:
+          logging.warning(
+              'Failed to remove ADB forward tcp:%d (status=%s): %s',
+              local_port,
+              response.status,
+              response.error_message,
+          )
+
+    on_close_callbacks.append(_remove_port_forward)
 
 
 def _connect_to_device(
