@@ -16,20 +16,16 @@
 """First-class ergonomic handle to an Android device or emulator."""
 
 from collections.abc import Callable, Sequence
-import time
-from typing import Any, Self
+from typing import Any
 
-from absl import logging
 from android_env.components import adb_call_parser as adb_parser
+from android_env.components import base_device
 from android_env.components import device_connection
 from android_env.components import errors
 from android_env.proto import adb_pb2
-from android_env.proto import device_env_service_pb2
-import cv2
-import numpy as np
 
 
-class AndroidDevice:
+class AndroidDevice(base_device.BaseDevice):
   """Ergonomic handle to an Android device running the Core on-device server."""
 
   def __init__(
@@ -50,101 +46,15 @@ class AndroidDevice:
       on_error_callbacks: Callbacks executed when exiting context manager with
         an error.
     """
-    self._connection = connection
+    super().__init__(
+        connection=connection,
+        on_close_callbacks=on_close_callbacks,
+        on_error_callbacks=on_error_callbacks,
+    )
     self._adb_call_parser = adb_call_parser
-    self._on_close_callbacks = list(on_close_callbacks or [])
-    self._on_error_callbacks = list(on_error_callbacks or [])
-    self._clock_offset_ms = 0
-    self._sync_clock()
 
   def execute_adb_call(self, call: adb_pb2.AdbRequest) -> adb_pb2.AdbResponse:
     """Executes an AdbRequest using the device's AdbCallParser."""
     if self._adb_call_parser is None:
       raise errors.AdbControllerError('ADB is not configured for this device.')
     return self._adb_call_parser.parse(call)
-
-  def get_state(self) -> device_env_service_pb2.DeviceState:
-    """Returns the latest device state (telemetry signals, decoded screenshot, etc.)."""
-    state = self._connection.get_device_state()
-    self._decode_screenshot_signals(state)
-    return state
-
-  def send_action(self, action: device_env_service_pb2.Action) -> None:
-    """Sends an action (touch, key event, etc.) to the device."""
-    req = device_env_service_pb2.InjectActionRequest(action=action)
-    msg = device_env_service_pb2.ClientMessage(inject_action=req)
-    self._connection.send_message(msg)
-
-  def update_subscriptions(
-      self, active_signals: set[device_env_service_pb2.DeviceSignal]
-  ) -> None:
-    """Updates active telemetry signal subscriptions on the device."""
-    req = device_env_service_pb2.UpdateSubscriptionsRequest()
-    req.active_signals.extend(active_signals)
-    msg = device_env_service_pb2.ClientMessage(update_subscriptions=req)
-    self._connection.send_message(msg)
-
-  def close(self) -> None:
-    """Closes the connection and runs all cleanup callbacks."""
-    logging.info('Closing AndroidDevice...')
-    self._connection.close()
-    for cb in self._on_close_callbacks:
-      cb()
-
-  def __enter__(self) -> Self:
-    return self
-
-  def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
-    if exc_type is not None:
-      for cb in self._on_error_callbacks:
-        cb(exc_type, exc_value, traceback)
-    self.close()
-
-  def _decode_screenshot_signals(
-      self, state: device_env_service_pb2.DeviceState
-  ) -> None:
-    """Decodes compressed screenshot bytes into in-place decoded pixels."""
-    for signal in state.signals:
-      if (
-          signal.type == device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
-          and signal.HasField('screenshot')
-          and signal.screenshot.encoded_bytes
-      ):
-        img_bytes = signal.screenshot.encoded_bytes
-        img_arr = np.frombuffer(img_bytes, dtype=np.uint8)
-        frame = cv2.imdecode(img_arr, cv2.IMREAD_COLOR)
-        if frame is not None:
-          rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-          h, w, _ = rgb_frame.shape
-          signal.screenshot.decoded.raw_pixels = rgb_frame.tobytes()
-          signal.screenshot.decoded.width = w
-          signal.screenshot.decoded.height = h
-        break
-
-  def _sync_clock(self) -> None:
-    """Synchronizes device wall clock offset."""
-    t0 = time.time_ns() // 1_000_000
-    try:
-      state = self._connection.get_device_state()
-    except (RuntimeError, ValueError) as e:
-      logging.warning('Clock sync skipped: %s', e)
-      return
-
-    t1 = time.time_ns() // 1_000_000
-    rtt = t1 - t0
-    settings = self._get_device_settings(state)
-    device_time_str = settings.get('device_time_ms')
-    if device_time_str:
-      t_device = int(device_time_str)
-      self._clock_offset_ms = t_device - (t0 + rtt // 2)
-      logging.info(
-          'Clock sync: RTT=%dms, offset=%dms', rtt, self._clock_offset_ms
-      )
-
-  def _get_device_settings(
-      self, state: device_env_service_pb2.DeviceState
-  ) -> dict[str, str]:
-    for signal in state.signals:
-      if signal.type == device_env_service_pb2.DEVICE_SIGNAL_DEVICE_SETTINGS:
-        return dict(signal.device_settings.entries)
-    return {}

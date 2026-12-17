@@ -212,17 +212,40 @@ py_test(
 )
 
 py_library(
-    name = "android_device",
-    srcs = ["android_device.py"],
+    name = "base_device",
+    srcs = ["base_device.py"],
     deps = [
-        ":adb_call_parser",
         ":device_connection",
-        ":errors",
-        "//android_env/proto:adb_py_pb2",
         "//android_env/proto:device_env_service_py_pb2",
         "@pip//absl_py",
         "@pip//numpy",
         "@pip//opencv_python_headless",
+    ],
+)
+
+py_test(
+    name = "base_device_test",
+    srcs = ["base_device_test.py"],
+    legacy_create_init = False,
+    deps = [
+        ":base_device",
+        ":device_connection",
+        "//android_env/proto:device_env_service_py_pb2",
+        "@pip//absl_py",
+        "@pip//numpy",
+        "@pip//opencv_python_headless",
+    ],
+)
+
+py_library(
+    name = "android_device",
+    srcs = ["android_device.py"],
+    deps = [
+        ":adb_call_parser",
+        ":base_device",
+        ":device_connection",
+        ":errors",
+        "//android_env/proto:adb_py_pb2",
     ],
 )
 
