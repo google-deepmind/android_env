@@ -101,6 +101,7 @@ class ActionHandlerTest {
     whenever(mockNode.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)).doReturn(mockNode)
     whenever(mockNode.text).doReturn("Search or type URL")
     whenever(mockNode.hintText).doReturn("Search or type URL")
+    whenever(mockNode.isShowingHintText).doReturn(true)
     whenever(mockGestureInjector.getRootNode()).doReturn(mockNode)
 
     val action =
@@ -119,6 +120,32 @@ class ActionHandlerTest {
         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE
       )
     assertThat(charSeq.toString()).isEqualTo("g")
+  }
+
+  @Test
+  fun injectAction_setText_appendsToInputMatchingHint() {
+    val node = mock<AccessibilityNodeInfo>()
+    whenever(mockGestureInjector.getRootNode()).doReturn(node)
+    whenever(node.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)).doReturn(node)
+    whenever(node.text).doReturn("Search")
+    whenever(node.hintText).doReturn("Search")
+    whenever(node.isShowingHintText).doReturn(false)
+    val action =
+      Action(
+        actionType = ActionType.SET_TEXT,
+        touchPosition = null,
+        keycode = null,
+        text = " Google",
+      )
+
+    handler.injectAction(action, 1000, 2000)
+
+    val args = argumentCaptor<android.os.Bundle>()
+    verify(node)
+      .performAction(org.mockito.kotlin.eq(AccessibilityNodeInfo.ACTION_SET_TEXT), args.capture())
+    val text =
+      args.firstValue.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)
+    assertThat(text).isEqualTo("Search Google")
   }
 
   @Test

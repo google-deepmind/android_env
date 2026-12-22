@@ -106,6 +106,9 @@ def _render_node(
 
   prefix = '  ' * indent
   text = node.text or node.content_description or ''
+  hint = ''
+  if node.hint_text:
+    hint = f' hint={json.dumps(node.hint_text, ensure_ascii=False)}'
   bounds = node.bounds_in_screen
   bounds_str = f'{{{bounds.left},{bounds.top},{bounds.right},{bounds.bottom}}}'
 
@@ -124,7 +127,9 @@ def _render_node(
     flags.append('editable')
 
   flag_str = f' [{" ".join(flags)}]' if flags else ''
-  lines.append(f'{prefix}[{node.class_name}] "{text}" {bounds_str}{flag_str}')
+  lines.append(
+      f'{prefix}[{node.class_name}] "{text}"{hint} {bounds_str}{flag_str}'
+  )
 
   for child_id in node.child_ids:
     _render_node(nodes_by_id, child_id, indent + 1, lines, visited)

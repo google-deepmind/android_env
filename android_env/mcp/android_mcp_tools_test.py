@@ -197,6 +197,33 @@ class GetUiElementsTest(absltest.TestCase):
         result,
     )
 
+  def test_get_ui_elements_distinguishes_hint_from_matching_input(self):
+    device = mock.create_autospec(
+        android_device_mod.AndroidDevice, instance=True
+    )
+    tools = android_mcp_tools.AndroidMcpTools(device)
+    state = device_env_service_pb2.DeviceState()
+    signal = state.signals.add()
+    signal.type = device_env_service_pb2.DEVICE_SIGNAL_ACCESSIBILITY_TREE
+    tree = signal.accessibility_forest.windows.add().tree
+    tree.nodes.add(class_name='Layout', child_ids=[1, 2])
+    tree.nodes.add(
+        unique_id=1, depth=1, class_name='EditText', hint_text='Search'
+    )
+    tree.nodes.add(
+        unique_id=2,
+        depth=1,
+        class_name='EditText',
+        text='Search',
+        hint_text='Search',
+    )
+    device.get_state.return_value = state
+
+    result = tools.get_ui_elements()
+
+    self.assertIn('[EditText] "" hint="Search"', result)
+    self.assertIn('[EditText] "Search" hint="Search"', result)
+
   def test_get_ui_elements_json_format(self):
     mock_device = mock.create_autospec(
         android_device_mod.AndroidDevice, instance=True

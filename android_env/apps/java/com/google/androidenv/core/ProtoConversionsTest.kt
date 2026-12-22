@@ -14,10 +14,12 @@
 
 package com.google.androidenv.core
 
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.androidenv.proto.Action as ProtoAction
 import com.androidenv.proto.ActionType as ProtoActionType
 import com.androidenv.proto.DeviceSignal as ProtoDeviceSignal
+import com.androidenv.proto.DeviceState as ProtoDeviceState
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -191,13 +193,7 @@ class ProtoConversionsTest {
     assertThat(protoPkg.activePackage).isEqualTo("com.android.chrome")
   }
 
-  @Test
-  fun testCoreDeviceStateToProto_packsAccessibilitySignals() {
-    val mockNode =
-      android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
-        className = "android.widget.Button"
-        text = "Click Me"
-      }
+  private fun encodeAccessibilitySignals(mockNode: AccessibilityNodeInfo): ProtoDeviceState {
     val event =
       com.google.androidenv.accessibilityforwarder.EventRequest.newBuilder()
         .putEvent("event_type", "TYPE_VIEW_CLICKED")
@@ -226,8 +222,17 @@ class ProtoConversionsTest {
         audioOutput = StreamedSignal.empty(),
         snapshotTimestampUs = 9999L,
       )
+    return with(ProtoConversions) { coreState.toProto() }
+  }
 
-    val protoState = with(ProtoConversions) { coreState.toProto() }
+  @Test
+  fun testCoreDeviceStateToProto_packsAccessibilitySignals() {
+    val mockNode =
+      AccessibilityNodeInfo().apply {
+        className = "android.widget.Button"
+        text = "Click Me"
+      }
+    val protoState = encodeAccessibilitySignals(mockNode)
 
     val protoTree =
       protoState.signalsList.find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE }
@@ -242,6 +247,33 @@ class ProtoConversionsTest {
     assertThat(protoEvents).isNotNull()
     assertThat(protoEvents!!.hasAccessibilityEvents()).isTrue()
     assertThat(protoEvents.accessibilityEvents.eventsCount).isEqualTo(1)
+  }
+
+  @Test
+  fun testCoreDeviceStateToProto_distinguishesHintFromMatchingInput() {
+    fun encode(showingHint: Boolean) =
+      encodeAccessibilitySignals(
+          AccessibilityNodeInfo().apply {
+            className = "android.widget.EditText"
+            text = "Search"
+            hintText = "Search"
+            isShowingHintText = showingHint
+          }
+        )
+        .signalsList
+        .single { it.hasAccessibilityForest() }
+        .accessibilityForest
+        .getWindows(0)
+        .tree
+        .getNodes(0)
+
+    val empty = encode(showingHint = true)
+    val filled = encode(showingHint = false)
+
+    assertThat(empty.text).isEmpty()
+    assertThat(empty.hintText).isEqualTo("Search")
+    assertThat(filled.text).isEqualTo("Search")
+    assertThat(filled.hintText).isEqualTo("Search")
   }
 
   @Test

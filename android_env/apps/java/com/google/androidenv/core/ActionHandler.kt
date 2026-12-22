@@ -378,13 +378,7 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
       return null
     }
 
-    private fun getActualNodeText(node: AccessibilityNodeInfo): String {
-      val text = node.text?.toString() ?: return ""
-      val hint = node.hintText?.toString()
-      if (node.isShowingHintText || (hint != null && text == hint)) {
-        return ""
-      }
-      return text
-    }
+    private fun getActualNodeText(node: AccessibilityNodeInfo): String =
+      if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
   }
 }

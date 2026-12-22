@@ -343,7 +343,10 @@ object ProtoConversions {
     val builder =
       com.google.androidenv.accessibilityforwarder.AndroidAccessibilityNodeInfo.newBuilder()
     className?.let { builder.className = it.toString() }
-    text?.let { builder.text = it.toString() }
+    if (!isShowingHintText) {
+      text?.let { builder.text = it.toString() }
+    }
+    hintText?.let { builder.hintText = it.toString() }
     contentDescription?.let { builder.contentDescription = it.toString() }
     viewIdResourceName?.let { builder.viewIdResourceName = it }
 
