@@ -17,7 +17,12 @@ package com.google.androidenv.core
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.icu.text.BreakIterator
+import android.os.Bundle
+import android.text.InputFilter
+import android.text.SpannedString
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
@@ -48,39 +53,9 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
             android.view.KeyEvent.KEYCODE_HOME -> {
               gestureInjector.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             }
-            android.view.KeyEvent.KEYCODE_DEL,
-            android.view.KeyEvent.KEYCODE_FORWARD_DEL -> {
-              val targetNode = getTargetNode()
-              if (targetNode != null) {
-                val currentText = getActualNodeText(targetNode)
-                if (currentText.isNotEmpty()) {
-                  val selStart = targetNode.textSelectionStart
-                  val selEnd = targetNode.textSelectionEnd
-                  val newText =
-                    if (selStart in 0..selEnd && selStart != selEnd) {
-                      currentText.removeRange(
-                        selStart.coerceAtMost(currentText.length),
-                        selEnd.coerceAtMost(currentText.length),
-                      )
-                    } else if (keycode == android.view.KeyEvent.KEYCODE_DEL) {
-                      val pos =
-                        if (selStart > 0 && selStart <= currentText.length) selStart
-                        else currentText.length
-                      if (pos > 0) currentText.removeRange(pos - 1, pos) else currentText
-                    } else {
-                      val pos = if (selStart >= 0) selStart else 0
-                      if (pos < currentText.length) currentText.removeRange(pos, pos + 1)
-                      else currentText
-                    }
-                  val arguments = android.os.Bundle()
-                  arguments.putCharSequence(
-                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    newText,
-                  )
-                  targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-                }
-              }
-            }
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL ->
+              getTextTarget()?.let { editText(it, "", keycode) }
             android.view.KeyEvent.KEYCODE_ENTER -> {
               val targetNode = getTargetNode()
               if (targetNode != null) {
@@ -96,56 +71,28 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
                 }
               }
             }
-            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
-              val targetNode = getTargetNode()
-              if (targetNode != null) {
-                val start = targetNode.textSelectionStart
-                val newPos = (start - 1).coerceAtLeast(0)
-                val args =
-                  android.os.Bundle().apply {
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newPos)
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newPos)
-                  }
-                targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+              val node = getTextTarget(selectionOnly = true) ?: return
+              val text = getActualNodeText(node)
+              val start = node.textSelectionStart
+              val end = node.textSelectionEnd
+              val left = keycode == KeyEvent.KEYCODE_DPAD_LEFT
+              val cursor =
+                when {
+                  start !in 0..text.length -> start.coerceIn(0, text.length)
+                  end in 0..text.length && start != end ->
+                    if (left) minOf(start, end) else maxOf(start, end)
+                  else -> adjacentOffset(text, start, backward = left)
+                }
+              setSelection(node, cursor)
+            }
+            KeyEvent.KEYCODE_MOVE_HOME ->
+              getTextTarget(selectionOnly = true)?.let { setSelection(it, 0) }
+            KeyEvent.KEYCODE_MOVE_END ->
+              getTextTarget(selectionOnly = true)?.let {
+                setSelection(it, getActualNodeText(it).length)
               }
-            }
-            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
-              val targetNode = getTargetNode()
-              if (targetNode != null) {
-                val start = targetNode.textSelectionStart
-                val textLen = getActualNodeText(targetNode).length
-                val newPos = (start + 1).coerceAtMost(textLen)
-                val args =
-                  android.os.Bundle().apply {
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newPos)
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newPos)
-                  }
-                targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
-              }
-            }
-            android.view.KeyEvent.KEYCODE_MOVE_HOME -> {
-              val targetNode = getTargetNode()
-              targetNode?.performAction(
-                AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                android.os.Bundle().apply {
-                  putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                  putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 0)
-                },
-              )
-            }
-            android.view.KeyEvent.KEYCODE_MOVE_END -> {
-              val targetNode = getTargetNode()
-              if (targetNode != null) {
-                val len = getActualNodeText(targetNode).length
-                targetNode.performAction(
-                  AccessibilityNodeInfo.ACTION_SET_SELECTION,
-                  android.os.Bundle().apply {
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, len)
-                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
-                  },
-                )
-              }
-            }
             android.view.KeyEvent.KEYCODE_PAGE_UP -> {
               val targetNode = getTargetNode()
               targetNode?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
@@ -161,33 +108,21 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
         }
       } else if (action.actionType == ActionType.SET_TEXT) {
         action.text?.let { textToSet ->
-          val targetNode = getTargetNode()
+          val targetNode = getTextTarget()
           if (targetNode != null) {
-            val currentText = getActualNodeText(targetNode)
-            val newText = currentText + textToSet
-            val arguments = android.os.Bundle()
-            arguments.putCharSequence(
-              AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-              newText,
-            )
-            targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            editText(targetNode, textToSet)
           } else {
             Log.w(TAG, "Could not find active focus node for SET_TEXT action.")
           }
         }
       } else if (action.actionType == ActionType.SET_SELECTION) {
-        val targetNode = getTargetNode()
+        val targetNode = getTextTarget(selectionOnly = true)
         if (targetNode != null) {
           val textLen = getActualNodeText(targetNode).length
           val selStart = action.selectionStart ?: 0
           val rawEnd = action.selectionEnd ?: selStart
           val selEnd = if (rawEnd < 0) textLen else rawEnd.coerceAtMost(textLen)
-          val args =
-            android.os.Bundle().apply {
-              putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selStart)
-              putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selEnd)
-            }
-          targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+          setSelection(targetNode, selStart, selEnd)
         }
       } else if (
         action.actionType == ActionType.CUT ||
@@ -225,6 +160,99 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
     } catch (e: Exception) {
       Log.e(TAG, "Failed to inject action: ${e.message}", e)
     }
+  }
+
+  private fun adjacentOffset(text: String, offset: Int, backward: Boolean): Int {
+    val boundaries = BreakIterator.getCharacterInstance().apply { setText(text) }
+    val next = if (backward) boundaries.preceding(offset) else boundaries.following(offset)
+    return if (next == BreakIterator.DONE) offset else next
+  }
+
+  private fun editText(node: AccessibilityNodeInfo, input: String, deleteKey: Int? = null) {
+    val text = getActualNodeText(node)
+    val anchor = node.textSelectionStart
+    val focus = node.textSelectionEnd
+    var start = if (deleteKey == KeyEvent.KEYCODE_FORWARD_DEL) 0 else text.length
+    var end = start
+    // An unfocused fallback field can report (0, 0) even before the user places a cursor.
+    val wasFocused = node.isFocused
+    val hasDefaultCursor = !wasFocused && anchor == 0 && focus == 0
+    if (!hasDefaultCursor && anchor >= 0 && focus >= 0) {
+      start = minOf(anchor, focus, text.length)
+      end = maxOf(anchor, focus).coerceAtMost(text.length)
+    }
+
+    // Selection offsets count UTF-16 units and can fall inside a surrogate pair.
+    fun splitsPair(index: Int) =
+      index in 1 until text.length && Character.isSurrogatePair(text[index - 1], text[index])
+    if (splitsPair(start) || splitsPair(end)) {
+      Log.w(TAG, "Ignoring text edit because selection ($start, $end) splits a surrogate pair.")
+      return
+    }
+
+    if (start == end) {
+      when (deleteKey) {
+        KeyEvent.KEYCODE_DEL -> start = adjacentOffset(text, start, backward = true)
+        KeyEvent.KEYCODE_FORWARD_DEL -> end = adjacentOffset(text, end, backward = false)
+      }
+    }
+
+    // Skip partial rewrites of password fields so mask characters are not written as text.
+    if (node.isPassword && (start > 0 || end < text.length)) return
+
+    // ACTION_SET_TEXT replaces the whole field. Limit the insertion to preserve its suffix.
+    val limit = node.maxTextLength
+    val inserted =
+      if (limit >= 0) {
+        InputFilter.LengthFilter(limit)
+          .filter(input, 0, input.length, SpannedString(text), start, end) ?: input
+      } else {
+        input
+      }
+    // An empty replacement deletes the selection in EditText. Keep a selected password intact when
+    // the length limit rejects a non-empty replacement.
+    if (inserted.isEmpty() && (start == end || (input.isNotEmpty() && node.isPassword))) return
+
+    val updated = text.replaceRange(start, end, inserted)
+    // A field can lower its limit while it still contains a longer value.
+    if (limit >= 0 && updated.length > limit) return
+    val textArgs =
+      Bundle().apply {
+        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+      }
+    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, textArgs)) return
+
+    // ACTION_SET_TEXT leaves the cursor at the end, including any separators the app adds.
+    if (end == text.length || !node.refresh()) return
+    if (!node.isEditable || (wasFocused && !node.isFocused)) return
+    val actual = getActualNodeText(node)
+    var cursor = start + inserted.length
+    // Unchanged text can mean an asynchronous web edit or a rejected insertion.
+    if (actual == text && splitsPair(cursor)) return
+    if (actual != updated && actual != text) {
+      // Preserve the logical position when the field regroups digits with spaces.
+      if (actual.filterNot(Char::isWhitespace) != updated.filterNot(Char::isWhitespace)) return
+      var remaining = updated.take(cursor).count { !it.isWhitespace() }
+      cursor = 0
+      while (remaining > 0) {
+        if (!actual[cursor].isWhitespace()) remaining--
+        cursor++
+      }
+    }
+    setSelection(node, cursor)
+  }
+
+  private fun setSelection(node: AccessibilityNodeInfo, start: Int, end: Int = start) {
+    // Distinguish an explicit move to the start from an unfocused field's default (0, 0).
+    if (start == 0 && end == 0 && !node.isFocused) {
+      node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+    }
+    val selectionArgs =
+      Bundle().apply {
+        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+      }
+    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
   }
 
   private fun buildGesture(action: Action, width: Int, height: Int): GestureDescription? {
@@ -300,6 +328,34 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
     } catch (e: Exception) {
       emptyList()
     }
+  }
+
+  private fun getTextTarget(selectionOnly: Boolean = false): AccessibilityNodeInfo? {
+    var target = getTargetNode() ?: return null
+    if (!target.isEditable) {
+      if (!target.refresh()) return null
+      if (
+        selectionOnly &&
+          target.isFocused &&
+          AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION in target.actionList
+      ) {
+        return target
+      }
+      // A focused WebView can host a virtual editor. A focused button must not redirect input.
+      target =
+        if (target.isFocused || target.isAccessibilityFocused) {
+          findFocusedEditableNode(target) ?: return null
+        } else {
+          val roots = (listOfNotNull(getActiveRootNode()) + getAllRootNodes()).distinct()
+          roots.firstNotNullOfOrNull { findFocusedEditableNode(it) }
+            ?: roots.firstNotNullOfOrNull { findAnyEditableNode(it) }
+            ?: return null
+        }
+    }
+    // Do not overwrite a stale value or treat a field that lost focus as an unfocused fallback.
+    val wasFocused = target.isFocused
+    if (!target.refresh() || !target.isEditable || (wasFocused && !target.isFocused)) return null
+    return target
   }
 
   private fun getTargetNode(): AccessibilityNodeInfo? {
