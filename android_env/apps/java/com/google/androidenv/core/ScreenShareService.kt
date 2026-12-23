@@ -32,9 +32,12 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.IntentCompat
@@ -44,21 +47,55 @@ class ScreenShareService : Service() {
 
   data class DisplayDimensions(val width: Int = -1, val height: Int = -1, val density: Int = -1)
 
-  private var mediaProjection: MediaProjectionWrapper? = null
+  /** Immutable snapshot of a captured RGBA frame paired with its dimensions and row stride. */
+  class ScreenshotFrame(
+    val rgbaBytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val rowStride: Int,
+    val timestampUs: Long,
+  )
+
+  private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+  private val projectionLock = Any()
+  @Volatile private var mediaProjection: MediaProjectionWrapper? = null
+  private var mediaProjectionCallback: MediaProjection.Callback? = null
   private var virtualDisplay: VirtualDisplayWrapper? = null
   @Volatile private var displayDimensions: DisplayDimensions = DisplayDimensions()
-  private var displayRowStride: Int = -1
   private var imageReader: ImageReader? = null
   private var server: AndroidDeviceEnvWebSocketServer? = null
 
+  private val displayListener =
+    object : DisplayManager.DisplayListener {
+      override fun onDisplayAdded(displayId: Int) {}
+
+      override fun onDisplayRemoved(displayId: Int) {}
+
+      override fun onDisplayChanged(displayId: Int) {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+          val dims = readDisplayDimensions()
+          val failed =
+            synchronized(projectionLock) {
+              !resizeVirtualDisplayLocked(dims.width, dims.height, dims.density)
+            }
+          if (failed) {
+            stopProjection()
+          }
+        }
+      }
+    }
+
   lateinit var mediaProjectionManagerWrapper: MediaProjectionManagerWrapper
+
+  internal var imageReaderFactory: (Int, Int) -> ImageReader = { width, height ->
+    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, /* maxImages= */ 2)
+  }
 
   private var audioRecord: AudioRecord? = null
   private var audioThread: Thread? = null
   @Volatile private var isRecording = false
 
-  @Volatile private var latestImage: ByteArray? = null
-  @Volatile private var latestImageTimestampUs: Long = 0
+  @Volatile private var latestFrame: ScreenshotFrame? = null
 
   @Volatile var activeVideoMime: String? = null
   @Volatile var activeVideoWidth: Int = -1
@@ -123,9 +160,11 @@ class ScreenShareService : Service() {
     return START_NOT_STICKY
   }
 
-  fun latestScreenshot(): ByteArray? = latestImage
+  fun latestFrame(): ScreenshotFrame? = latestFrame
 
-  fun latestScreenshotTimestampUs(): Long = latestImageTimestampUs
+  fun latestScreenshot(): ByteArray? = latestFrame?.rgbaBytes
+
+  fun latestScreenshotTimestampUs(): Long = latestFrame?.timestampUs ?: 0L
 
   fun getMediaProjection(): MediaProjectionWrapper? = mediaProjection
 
@@ -141,15 +180,9 @@ class ScreenShareService : Service() {
 
   fun density(): Int = displayDimensions.density
 
-  fun rowStride(): Int = displayRowStride
+  fun rowStride(): Int = latestFrame?.rowStride ?: -1
 
-  private fun startProjection(data: Intent?, resultCode: Int) {
-    if (data == null) return
-    if (mediaProjection != null) return
-
-    val proj = mediaProjectionManagerWrapper.getMediaProjection(resultCode, data) ?: return
-    mediaProjection = proj
-
+  private fun readDisplayDimensions(): DisplayDimensions {
     val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     val metrics = DisplayMetrics()
     wm?.defaultDisplay?.getRealMetrics(metrics)
@@ -163,21 +196,47 @@ class ScreenShareService : Service() {
     val height =
       if (metrics.heightPixels > 0) metrics.heightPixels
       else Resources.getSystem().displayMetrics.heightPixels
-    displayDimensions = DisplayDimensions(width = width, height = height, density = density)
+    return DisplayDimensions(width = width, height = height, density = density)
+  }
 
-    proj.registerCallback(
-      object : MediaProjection.Callback() {
-        override fun onStop() {
-          Log.i(TAG, "MediaProjection stopped")
-          virtualDisplay?.release()
-          imageReader?.setOnImageAvailableListener(null, null)
-          stopAudioRecordingInternal()
-          mediaProjection = null
+  private fun startProjection(data: Intent?, resultCode: Int) {
+    if (data == null) return
+    val proj: MediaProjectionWrapper
+    val callback: MediaProjection.Callback
+    synchronized(projectionLock) {
+      if (mediaProjection != null) return
+      proj = mediaProjectionManagerWrapper.getMediaProjection(resultCode, data) ?: return
+      mediaProjection = proj
+      displayDimensions = readDisplayDimensions()
+      callback =
+        object : MediaProjection.Callback() {
+          override fun onStop() {
+            synchronized(projectionLock) {
+              if (mediaProjection !== proj) return
+              Log.i(TAG, "MediaProjection stopped")
+              releaseProjectionResourcesLocked()
+              stopAudioRecordingInternal()
+              mediaProjectionCallback = null
+              mediaProjection = null
+            }
+          }
+
+          override fun onCapturedContentResize(width: Int, height: Int) {
+            val failed =
+              synchronized(projectionLock) {
+                if (mediaProjection !== proj) return
+                !resizeVirtualDisplayLocked(width, height, displayDimensions.density)
+              }
+            if (failed) {
+              stopProjection()
+            }
+          }
         }
-      },
-      handler = null,
-    )
-    createVirtualDisplay()
+      mediaProjectionCallback = callback
+      proj.registerCallback(callback, handler = mainHandler)
+      createVirtualDisplayLocked()
+      registerDisplayListener()
+    }
     if (android.os.Build.VERSION.SDK_INT >= 29) {
       startAudioRecording(proj)
     }
@@ -186,8 +245,89 @@ class ScreenShareService : Service() {
   private fun stopProjection() {
     isRecording = false
     audioThread?.interrupt()
-    mediaProjection?.stop()
-    mediaProjection = null
+    stopAudioRecordingInternal()
+    val projToStop: MediaProjectionWrapper?
+    val callbackToUnregister: MediaProjection.Callback?
+    synchronized(projectionLock) {
+      releaseProjectionResourcesLocked()
+      projToStop = mediaProjection
+      callbackToUnregister = mediaProjectionCallback
+      mediaProjection = null
+      mediaProjectionCallback = null
+    }
+    if (projToStop != null) {
+      try {
+        if (callbackToUnregister != null) {
+          runCleanup("unregister media projection callback") {
+            projToStop.unregisterCallback(callbackToUnregister)
+          }
+        }
+      } finally {
+        runCleanup("stop media projection") { projToStop.stop() }
+      }
+    }
+  }
+
+  private fun runCleanup(action: String, block: () -> Unit) {
+    try {
+      block()
+    } catch (e: RuntimeException) {
+      Log.w(TAG, "Failed to $action", e)
+    }
+  }
+
+  private fun registerDisplayListener() {
+    val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+    dm.registerDisplayListener(displayListener, mainHandler)
+  }
+
+  private fun unregisterDisplayListener() {
+    val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+    dm.unregisterDisplayListener(displayListener)
+  }
+
+  private fun releaseProjectionResourcesLocked() {
+    val vd = virtualDisplay
+    val reader = imageReader
+    virtualDisplay = null
+    imageReader = null
+    latestFrame = null
+    runCleanup("unregister display listener") { unregisterDisplayListener() }
+    runCleanup("clear image reader listener") { reader?.setOnImageAvailableListener(null, null) }
+    runCleanup("detach virtual display surface") { vd?.setSurface(null) }
+    runCleanup("release virtual display") { vd?.release() }
+    runCleanup("close image reader") { reader?.close() }
+  }
+
+  /** Returns false if resizing failed and the projection should be stopped. */
+  private fun resizeVirtualDisplayLocked(width: Int, height: Int, density: Int): Boolean {
+    if (width <= 0 || height <= 0 || density <= 0) return true
+    val vd = virtualDisplay ?: return true
+    val newDims = DisplayDimensions(width = width, height = height, density = density)
+    if (newDims == displayDimensions) return true
+    Log.i(TAG, "Resizing virtual display: $displayDimensions -> $newDims")
+    var newReader: ImageReader? = null
+    try {
+      newReader = imageReaderFactory(newDims.width, newDims.height)
+      newReader.setOnImageAvailableListener(onImageAvailableListener, mainHandler)
+      vd.setSurface(null)
+      vd.resize(newDims.width, newDims.height, newDims.density)
+      vd.setSurface(newReader.surface)
+    } catch (e: RuntimeException) {
+      runCleanup("clear image reader listener") {
+        newReader?.setOnImageAvailableListener(null, null)
+      }
+      runCleanup("close image reader") { newReader?.close() }
+      Log.w(TAG, "Failed to resize virtual display to $newDims; stopping projection", e)
+      return false
+    }
+    val oldReader = imageReader
+    imageReader = newReader
+    displayDimensions = newDims
+    latestFrame = null
+    runCleanup("clear image reader listener") { oldReader?.setOnImageAvailableListener(null, null) }
+    runCleanup("close image reader") { oldReader?.close() }
+    return true
   }
 
   @RequiresApi(29)
@@ -268,44 +408,56 @@ class ScreenShareService : Service() {
     Log.i(TAG, "Audio recording stopped.")
   }
 
-  private fun createVirtualDisplay() {
+  private fun createVirtualDisplayLocked() {
     val dims = displayDimensions
-    imageReader =
-      ImageReader.newInstance(dims.width, dims.height, PixelFormat.RGBA_8888, /* maxImages= */ 2)
+    val reader = imageReaderFactory(dims.width, dims.height)
     val flags =
       DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
         DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-    virtualDisplay =
-      mediaProjection?.createVirtualDisplay(
-        "androidenv_screen",
-        dims.width,
-        dims.height,
-        dims.density,
-        flags,
-        imageReader?.surface,
-        null,
-        null,
-      )
-    imageReader?.setOnImageAvailableListener(onImageAvailableListener, null)
+    try {
+      reader.setOnImageAvailableListener(onImageAvailableListener, mainHandler)
+      virtualDisplay =
+        mediaProjection?.createVirtualDisplay(
+          "androidenv_screen",
+          dims.width,
+          dims.height,
+          dims.density,
+          flags,
+          reader.surface,
+          null,
+          null,
+        )
+    } catch (e: RuntimeException) {
+      runCleanup("clear image reader listener") { reader.setOnImageAvailableListener(null, null) }
+      runCleanup("close image reader") { reader.close() }
+      throw e
+    }
+    imageReader = reader
   }
 
   private val onImageAvailableListener = ImageReader.OnImageAvailableListener { reader ->
     val image: Image = reader?.acquireLatestImage() ?: return@OnImageAvailableListener
     try {
-      val dims = displayDimensions
       val plane = image.planes[0]
-      displayRowStride = plane.rowStride
+      val stride = plane.rowStride
       val buffer = plane.buffer
       val bytes = ByteArray(buffer.capacity())
       buffer.get(bytes)
-      latestImage = bytes
-      latestImageTimestampUs = System.nanoTime() / 1000
+      val timestampUs = System.nanoTime() / 1000
+      val frame =
+        synchronized(projectionLock) {
+          if (reader !== imageReader) return@OnImageAvailableListener
+          val dims = displayDimensions
+          val width = if (image.width > 0) image.width else dims.width
+          val height = if (image.height > 0) image.height else dims.height
+          ScreenshotFrame(bytes, width, height, stride, timestampUs).also { latestFrame = it }
+        }
       frameListener?.onFrameCaptured(
-        bytes,
-        dims.width,
-        dims.height,
-        displayRowStride,
-        latestImageTimestampUs,
+        frame.rgbaBytes,
+        frame.width,
+        frame.height,
+        frame.rowStride,
+        frame.timestampUs,
       )
     } finally {
       image.close()
@@ -371,6 +523,7 @@ class ScreenShareService : Service() {
     Log.i(TAG, "ScreenShareService::onDestroy()")
     super.onDestroy()
     stopWebSocketServer()
+    stopProjection()
     instance = null
   }
 

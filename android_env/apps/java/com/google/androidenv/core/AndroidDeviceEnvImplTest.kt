@@ -40,6 +40,8 @@ class AndroidDeviceEnvImplTest {
 
   @Before
   fun setUp() {
+    whenever(mockScreenShareProvider.displayDimensions())
+      .doReturn(ScreenShareService.DisplayDimensions())
     env =
       AndroidDeviceEnvImpl(
         context = context,
@@ -55,8 +57,8 @@ class AndroidDeviceEnvImplTest {
 
   @Test
   fun injectAction_touch_callsInputServiceWithScaledCoordinates() {
-    whenever(mockScreenShareProvider.width()).doReturn(1000)
-    whenever(mockScreenShareProvider.height()).doReturn(2000)
+    whenever(mockScreenShareProvider.displayDimensions())
+      .doReturn(ScreenShareService.DisplayDimensions(width = 1000, height = 2000, density = 420))
 
     val action =
       Action(
@@ -85,11 +87,16 @@ class AndroidDeviceEnvImplTest {
     rawBytes[2] = 255.toByte()
     rawBytes[3] = 255.toByte()
 
-    whenever(mockScreenShareProvider.width()).doReturn(width)
-    whenever(mockScreenShareProvider.height()).doReturn(height)
-    whenever(mockScreenShareProvider.rowStride()).doReturn(rowStride)
-    whenever(mockScreenShareProvider.latestScreenshot()).doReturn(rawBytes)
-    whenever(mockScreenShareProvider.latestScreenshotTimestampUs()).doReturn(12345L)
+    whenever(mockScreenShareProvider.latestFrame())
+      .doReturn(
+        ScreenShareService.ScreenshotFrame(
+          rgbaBytes = rawBytes,
+          width = width,
+          height = height,
+          rowStride = rowStride,
+          timestampUs = 12345L,
+        )
+      )
 
     env.updateSubscriptions(setOf(DeviceSignal.SCREENSHOT))
     val state = env.getDeviceState()

@@ -16,31 +16,20 @@ package com.google.androidenv.core
 
 /** Interface for providing screen dimensions, screenshot bytes, and audio capture. */
 interface ScreenShareProvider {
-  fun width(): Int
+  fun displayDimensions(): ScreenShareService.DisplayDimensions
 
-  fun height(): Int
-
-  fun rowStride(): Int
-
-  fun latestScreenshot(): ByteArray?
-
-  fun latestScreenshotTimestampUs(): Long
+  fun latestFrame(): ScreenShareService.ScreenshotFrame?
 
   fun setAudioListener(listener: ScreenShareService.AudioCaptureListener?)
 }
 
 /** Production implementation that delegates to the ScreenShareService singleton. */
 class SystemScreenShareProvider : ScreenShareProvider {
-  override fun width(): Int = ScreenShareService.getInstance().width()
+  override fun displayDimensions(): ScreenShareService.DisplayDimensions =
+    ScreenShareService.getInstance().displayDimensions()
 
-  override fun height(): Int = ScreenShareService.getInstance().height()
-
-  override fun rowStride(): Int = ScreenShareService.getInstance().rowStride()
-
-  override fun latestScreenshot(): ByteArray? = ScreenShareService.getInstance().latestScreenshot()
-
-  override fun latestScreenshotTimestampUs(): Long =
-    ScreenShareService.getInstance().latestScreenshotTimestampUs()
+  override fun latestFrame(): ScreenShareService.ScreenshotFrame? =
+    ScreenShareService.getInstance().latestFrame()
 
   override fun setAudioListener(listener: ScreenShareService.AudioCaptureListener?) {
     ScreenShareService.audioListener = listener
