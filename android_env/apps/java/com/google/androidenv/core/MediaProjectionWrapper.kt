@@ -23,12 +23,24 @@ import android.view.Surface
 
 /** Wrapper for [VirtualDisplay] to facilitate testing. */
 interface VirtualDisplayWrapper {
+  fun resize(width: Int, height: Int, dpi: Int)
+
+  fun setSurface(surface: Surface?)
+
   fun release()
 }
 
 /** Real implementation of [VirtualDisplayWrapper]. */
 class RealVirtualDisplayWrapper(private val virtualDisplay: VirtualDisplay) :
   VirtualDisplayWrapper {
+  override fun resize(width: Int, height: Int, dpi: Int) {
+    virtualDisplay.resize(width, height, dpi)
+  }
+
+  override fun setSurface(surface: Surface?) {
+    virtualDisplay.surface = surface
+  }
+
   override fun release() {
     virtualDisplay.release()
   }
@@ -37,6 +49,8 @@ class RealVirtualDisplayWrapper(private val virtualDisplay: VirtualDisplay) :
 /** Wrapper for [MediaProjection] to facilitate testing. */
 interface MediaProjectionWrapper {
   fun registerCallback(callback: MediaProjection.Callback, handler: Handler?)
+
+  fun unregisterCallback(callback: MediaProjection.Callback)
 
   fun createVirtualDisplay(
     name: String,
@@ -59,6 +73,10 @@ class RealMediaProjectionWrapper(private val mediaProjection: MediaProjection) :
   MediaProjectionWrapper {
   override fun registerCallback(callback: MediaProjection.Callback, handler: Handler?) {
     mediaProjection.registerCallback(callback, handler)
+  }
+
+  override fun unregisterCallback(callback: MediaProjection.Callback) {
+    mediaProjection.unregisterCallback(callback)
   }
 
   override fun createVirtualDisplay(

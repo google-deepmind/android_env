@@ -232,10 +232,9 @@ class AndroidDeviceEnvImpl(
       val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
       val metrics = DisplayMetrics()
       wm?.defaultDisplay?.getRealMetrics(metrics)
-      val width =
-        if (screenShareProvider.width() > 0) screenShareProvider.width() else metrics.widthPixels
-      val height =
-        if (screenShareProvider.height() > 0) screenShareProvider.height() else metrics.heightPixels
+      val dims = screenShareProvider.displayDimensions()
+      val width = if (dims.width > 0) dims.width else metrics.widthPixels
+      val height = if (dims.height > 0) dims.height else metrics.heightPixels
 
       actionHandler.injectAction(action, width, height)
     } catch (e: Exception) {
@@ -260,20 +259,11 @@ class AndroidDeviceEnvImpl(
 
     // 1. Gather ScreenShare updates
     try {
-      val imgTs = screenShareProvider.latestScreenshotTimestampUs()
-      if (imgTs > lastScreenshotTimestampUs) {
-        val rawBytes = screenShareProvider.latestScreenshot()
-        if (rawBytes != null) {
-          val bmp =
-            rgbaToBitmap(
-              rawBytes,
-              screenShareProvider.width(),
-              screenShareProvider.height(),
-              screenShareProvider.rowStride(),
-            )
-          screenshotTracker.update(bmp, imgTs)
-          lastScreenshotTimestampUs = imgTs
-        }
+      val frame = screenShareProvider.latestFrame()
+      if (frame != null && frame.timestampUs > lastScreenshotTimestampUs) {
+        val bmp = rgbaToBitmap(frame.rgbaBytes, frame.width, frame.height, frame.rowStride)
+        screenshotTracker.update(bmp, frame.timestampUs)
+        lastScreenshotTimestampUs = frame.timestampUs
       }
     } catch (e: Exception) {
       Log.w(TAG, "Screenshot not available: ${e.message}")
