@@ -15,6 +15,7 @@
 package com.google.androidenv.core
 
 import android.accessibilityservice.GestureDescription
+import android.graphics.RectF
 import android.view.accessibility.AccessibilityNodeInfo
 import com.google.common.truth.Truth.assertThat
 import org.junit.Before
@@ -24,6 +25,8 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -54,6 +57,95 @@ class ActionHandlerTest {
 
     val gesture = gestureCaptor.firstValue
     assertThat(gesture).isNotNull()
+  }
+
+  @Test
+  fun injectAction_touchUpWithoutPosition_completesStrokeAndResetsTouchState() {
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(0.5f, 0.25f), keycode = null),
+      1000,
+      2000,
+    )
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_UP, touchPosition = null, keycode = null),
+      1000,
+      2000,
+    )
+    // A subsequent TOUCH_UP with no active stroke must be a no-op (proves isTouching was reset).
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_UP, touchPosition = null, keycode = null),
+      1000,
+      2000,
+    )
+
+    val gestureCaptor = argumentCaptor<GestureDescription>()
+    verify(mockGestureInjector, times(2)).injectGesture(gestureCaptor.capture(), any())
+    val downStroke = gestureCaptor.firstValue.getStroke(0)
+    val upStroke = gestureCaptor.secondValue.getStroke(0)
+    assertThat(downStroke.willContinue()).isTrue()
+    assertThat(upStroke.willContinue()).isFalse()
+    val upBounds = RectF()
+    upStroke.path.computeBounds(upBounds, /* exact= */ true)
+    assertThat(upBounds).isEqualTo(RectF(500f, 500f, 500f, 500f))
+  }
+
+  @Test
+  fun injectAction_touchWithOutOfBoundsCoords_clampsAndCompletesStroke() {
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(-0.2f, 1.5f), keycode = null),
+      1000,
+      2000,
+    )
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_UP, touchPosition = listOf(1.5f, -0.1f), keycode = null),
+      1000,
+      2000,
+    )
+
+    val gestureCaptor = argumentCaptor<GestureDescription>()
+    verify(mockGestureInjector, times(2)).injectGesture(gestureCaptor.capture(), any())
+    val downStroke = gestureCaptor.firstValue.getStroke(0)
+    val upStroke = gestureCaptor.secondValue.getStroke(0)
+    assertThat(downStroke.willContinue()).isTrue()
+    assertThat(upStroke.willContinue()).isFalse()
+    val downBounds = RectF()
+    downStroke.path.computeBounds(downBounds, /* exact= */ true)
+    assertThat(downBounds).isEqualTo(RectF(0f, 2000f, 0f, 2000f))
+    val upBounds = RectF()
+    upStroke.path.computeBounds(upBounds, /* exact= */ true)
+    assertThat(upBounds).isEqualTo(RectF(0f, 0f, 1000f, 2000f))
+  }
+
+  @Test
+  fun injectAction_touchWithNonPositiveDisplayDimensions_isIgnored() {
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(0.5f, 0.5f), keycode = null),
+      0,
+      2000,
+    )
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(0.5f, 0.5f), keycode = null),
+      1000,
+      -1,
+    )
+
+    verify(mockGestureInjector, never()).injectGesture(any(), any())
+  }
+
+  @Test
+  fun injectAction_touchDownWithNonFiniteCoords_isIgnored() {
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(Float.NaN, 0.5f), keycode = null),
+      1000,
+      2000,
+    )
+    handler.injectAction(
+      Action(actionType = ActionType.TOUCH_DOWN, touchPosition = listOf(0.5f, Float.POSITIVE_INFINITY), keycode = null),
+      1000,
+      2000,
+    )
+
+    verify(mockGestureInjector, never()).injectGesture(any(), any())
   }
 
   @Test

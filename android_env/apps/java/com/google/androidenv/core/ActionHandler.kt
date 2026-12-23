@@ -229,10 +229,22 @@ class ActionHandler(private val gestureInjector: GestureInjector) {
 
   private fun buildGesture(action: Action, width: Int, height: Int): GestureDescription? {
     synchronized(gestureLock) {
-      val pos = action.touchPosition ?: return null
-      if (pos.size < 2) return null
-      val x = pos[0] * width
-      val y = pos[1] * height
+      if (width <= 0 || height <= 0) return null
+      val maxX = width.toFloat()
+      val maxY = height.toFloat()
+      val pos =
+        action.touchPosition?.takeIf { it.size >= 2 && it[0].isFinite() && it[1].isFinite() }
+      val x: Float
+      val y: Float
+      if (pos != null) {
+        x = (pos[0] * width).coerceIn(0f, maxX)
+        y = (pos[1] * height).coerceIn(0f, maxY)
+      } else if (action.actionType == ActionType.TOUCH_UP) {
+        x = latestX
+        y = latestY
+      } else {
+        return null
+      }
 
       val builder = GestureDescription.Builder()
       val segmentDuration: Long = 20
