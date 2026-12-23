@@ -12,18 +12,9 @@ py_library(
 )
 
 py_library(
-    name = "coordinates",
-    srcs = ["coordinates.py"],
-    deps = [
-        "@pip//numpy",
-    ],
-)
-
-py_library(
     name = "frame_processing",
     srcs = ["frame_processing.py"],
     deps = [
-        ":coordinates",
         "@pip//numpy",
         "@pip//pillow",
     ],
@@ -71,7 +62,6 @@ py_library(
     srcs = ["device_runner.py"],
     deps = [
         ":actions",
-        ":coordinates",
         ":frame_processing",
         ":state",
         ":websocket",
@@ -110,17 +100,6 @@ py_binary(
     srcs = ["playground.py"],
     deps = [
         ":playground_lib",
-    ],
-)
-
-py_test(
-    name = "coordinates_test",
-    srcs = ["coordinates_test.py"],
-    legacy_create_init = False,
-    deps = [
-        ":coordinates",
-        "@pip//absl_py",
-        "@pip//numpy",
     ],
 )
 

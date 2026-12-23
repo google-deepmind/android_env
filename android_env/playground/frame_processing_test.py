@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for frame processing and image transformation in AndroidEnv Playground."""
+"""Tests for frame processing in AndroidEnv Playground."""
 
 import io
 from absl.testing import absltest
@@ -28,42 +28,26 @@ class FrameProcessingTest(absltest.TestCase):
     pixels = np.zeros((1280, 720, 3), dtype=np.uint8)
     pixels[:, :, 0] = 255  # Red
 
-    jpeg_bytes = frame_processing.process_frame(pixels, 0)
+    jpeg_bytes = frame_processing.process_frame(pixels)
     img = Image.open(io.BytesIO(jpeg_bytes))
     self.assertEqual(img.size, (720, 1280))
     data = np.array(img)
     np.testing.assert_allclose(data[10, 10], [255, 0, 0], atol=5)
 
-  def test_process_frame_landscape_crop_and_rotate(self):
-    pixels = np.zeros((2209, 1080, 3), dtype=np.uint8)
-    pixels[0:144, :, 2] = 255  # Blue
-    pixels[144:2064, :, 1] = 255  # Green
-    pixels[2064:2209, :, 2] = 255  # Blue
+  def test_process_frame_landscape_preserves_dimensions_and_edges(self):
+    pixels = np.zeros((1080, 2400, 3), dtype=np.uint8)
+    pixels[:, :100, 0] = 255  # Left edge red
+    pixels[:, -100:, 1] = 255  # Right edge green
+    pixels[:100, 100:-100, 2] = 255  # Top edge blue
 
-    jpeg_bytes = frame_processing.process_frame(pixels, 1)
+    jpeg_bytes = frame_processing.process_frame(pixels)
     img = Image.open(io.BytesIO(jpeg_bytes))
-    self.assertEqual(img.size, (1920, 1080))
+    self.assertEqual(img.size, (2400, 1080))
 
     data = np.array(img)
-    np.testing.assert_allclose(data[10, 10], [0, 255, 0], atol=5)
-    np.testing.assert_allclose(data[180, 320], [0, 255, 0], atol=5)
-    self.assertTrue(np.all(data[:, :, 2] < 50))
-
-  def test_process_frame_portrait_180(self):
-    pixels = np.zeros((1280, 720, 3), dtype=np.uint8)
-    pixels[:, :, 1] = 255  # Green
-
-    jpeg_bytes = frame_processing.process_frame(pixels, 2)
-    img = Image.open(io.BytesIO(jpeg_bytes))
-    self.assertEqual(img.size, (720, 1280))
-
-  def test_process_frame_landscape_270(self):
-    pixels = np.zeros((2209, 1080, 3), dtype=np.uint8)
-    pixels[144:2064, :, 0] = 255  # Red
-
-    jpeg_bytes = frame_processing.process_frame(pixels, 3)
-    img = Image.open(io.BytesIO(jpeg_bytes))
-    self.assertEqual(img.size, (1920, 1080))
+    np.testing.assert_allclose(data[540, 20], [255, 0, 0], atol=5)
+    np.testing.assert_allclose(data[540, 2380], [0, 255, 0], atol=5)
+    np.testing.assert_allclose(data[20, 1200], [0, 0, 255], atol=5)
 
 
 if __name__ == '__main__':
