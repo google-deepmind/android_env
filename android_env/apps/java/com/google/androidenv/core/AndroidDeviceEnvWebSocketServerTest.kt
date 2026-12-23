@@ -21,6 +21,7 @@ import com.androidenv.proto.InjectActionRequest
 import com.androidenv.proto.UpdateSubscriptionsRequest
 import com.google.common.truth.Truth.assertThat
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 import org.java_websocket.client.WebSocketClient
 import org.java_websocket.handshake.ServerHandshake
 import org.junit.After
@@ -161,5 +162,32 @@ class AndroidDeviceEnvWebSocketServerTest {
     Thread.sleep(150)
     verify(mockEnv).injectAction(any())
     client.close()
+  }
+
+  @Test(timeout = 15_000L)
+  fun testWebSocketServer_stopImmediatelyAfterStart_doesNotDeadlock() {
+    repeat(25) {
+      val ephemeralServer = AndroidDeviceEnvWebSocketServer(mockEnv, port = 0)
+      ephemeralServer.start()
+      ephemeralServer.stop()
+    }
+  }
+
+  @Test(timeout = 15_000L)
+  fun testWebSocketServer_onStartAfterStopWhileMonitorHeld_doesNotDeadlock() {
+    val ephemeralServer = AndroidDeviceEnvWebSocketServer(mockEnv, port = 0)
+    ephemeralServer.stop()
+
+    val completed = AtomicBoolean(false)
+    val onStartThread = Thread {
+      ephemeralServer.onStart()
+      completed.set(true)
+    }
+    synchronized(ephemeralServer) {
+      onStartThread.start()
+      onStartThread.join(5_000L)
+      assertThat(onStartThread.isAlive).isFalse()
+    }
+    assertThat(completed.get()).isTrue()
   }
 }

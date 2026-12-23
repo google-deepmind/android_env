@@ -35,8 +35,12 @@ import org.java_websocket.server.WebSocketServer
 class AndroidDeviceEnvWebSocketServer(private val env: AndroidDeviceEnv, port: Int) :
   WebSocketServer(InetSocketAddress("127.0.0.1", port)) {
 
+  // Dedicated lock so onStart() -> startStreaming() cannot deadlock with WebSocketServer.stop(),
+  // which holds the `this` monitor while joining the selector thread.
+  private val streamLock = Any()
   private var streamerThread: Thread? = null
   @Volatile private var isStreaming = false
+  private var isStopped = false
 
   init {
     isReuseAddr = true
@@ -71,16 +75,17 @@ class AndroidDeviceEnvWebSocketServer(private val env: AndroidDeviceEnv, port: I
     startStreaming()
   }
 
-  @Synchronized
   private fun startStreaming() {
-    if (isStreaming) return
-    isStreaming = true
-    streamerThread =
-      Thread { runStreamingLoop() }
-        .apply {
-          isDaemon = true
-          start()
-        }
+    synchronized(streamLock) {
+      if (isStreaming || isStopped) return
+      isStreaming = true
+      streamerThread =
+        Thread { runStreamingLoop() }
+          .apply {
+            isDaemon = true
+            start()
+          }
+    }
   }
 
   private fun runStreamingLoop() {
@@ -115,11 +120,13 @@ class AndroidDeviceEnvWebSocketServer(private val env: AndroidDeviceEnv, port: I
     }
   }
 
-  @Synchronized
   private fun stopStreaming() {
-    isStreaming = false
-    streamerThread?.interrupt()
-    streamerThread = null
+    synchronized(streamLock) {
+      isStopped = true
+      isStreaming = false
+      streamerThread?.interrupt()
+      streamerThread = null
+    }
   }
 
   private fun handleClientMessage(conn: WebSocket, msg: ClientMessage) {
