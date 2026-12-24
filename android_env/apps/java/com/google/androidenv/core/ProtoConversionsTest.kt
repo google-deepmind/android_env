@@ -14,6 +14,7 @@
 
 package com.google.androidenv.core
 
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.androidenv.proto.Action as ProtoAction
 import com.androidenv.proto.ActionType as ProtoActionType
@@ -191,13 +192,48 @@ class ProtoConversionsTest {
     assertThat(protoPkg.activePackage).isEqualTo("com.android.chrome")
   }
 
+  private class RecordingNode(private val children: List<AccessibilityNodeInfo>) :
+    AccessibilityNodeInfo() {
+    var recycled = false
+      private set
+
+    override fun getChildCount() = children.size
+
+    override fun getChild(index: Int) = children[index]
+
+    override fun equals(other: Any?) = this === other
+
+    override fun hashCode() = System.identityHashCode(this)
+
+    @Deprecated("Matches AccessibilityNodeInfo.recycle().")
+    override fun recycle() {
+      recycled = true
+    }
+  }
+
   @Test
+  @Suppress("DEPRECATION")
   fun testCoreDeviceStateToProto_packsAccessibilitySignals() {
-    val mockNode =
-      android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
-        className = "android.widget.Button"
-        text = "Click Me"
+    val password =
+      AccessibilityNodeInfo.obtain().apply {
+        isEditable = true
+        isPassword = true
+        text = "private input"
+        contentDescription = "private description"
       }
+    val toggle =
+      AccessibilityNodeInfo.obtain().apply {
+        className = "android.widget.Switch"
+        text = "Notifications"
+        contentDescription = "Notification settings"
+        isCheckable = true
+        isChecked = true
+        isClickable = true
+        isVisibleToUser = true
+      }
+    // The two paths to the toggle return distinct handles for the same control.
+    val form = RecordingNode(listOf(password, AccessibilityNodeInfo.obtain(toggle)))
+    val root = RecordingNode(listOf(form, toggle)).apply { isScrollable = true }
     val event =
       com.google.androidenv.accessibilityforwarder.EventRequest.newBuilder()
         .putEvent("event_type", "TYPE_VIEW_CLICKED")
@@ -206,7 +242,7 @@ class ProtoConversionsTest {
     val coreState =
       DeviceState(
         screenshot = StreamedSignal.empty(),
-        accessibilityRoot = StreamedSignal(value = mockNode, timestampUs = 3000L, sequenceId = 3L),
+        accessibilityRoot = StreamedSignal(value = root, timestampUs = 3000L, sequenceId = 3L),
         accessibilityEvents =
           StreamedSignal(value = listOf(event), timestampUs = 4000L, sequenceId = 4L),
         activePackage = StreamedSignal.empty(),
@@ -229,11 +265,32 @@ class ProtoConversionsTest {
 
     val protoState = with(ProtoConversions) { coreState.toProto() }
 
+    assertThat(root.recycled).isFalse()
+    assertThat(form.recycled).isTrue()
     val protoTree =
-      protoState.signalsList.find { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE }
-    assertThat(protoTree).isNotNull()
-    assertThat(protoTree!!.hasAccessibilityForest()).isTrue()
-    assertThat(protoTree.accessibilityForest.windowsCount).isEqualTo(1)
+      protoState.signalsList.single {
+        it.type == ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE
+      }
+    assertThat(protoTree.hasAccessibilityForest()).isTrue()
+    val nodes = protoTree.accessibilityForest.windowsList.single().tree.nodesList
+    assertThat(nodes).hasSize(4)
+    assertThat(nodes.map { it.uniqueId }).containsExactly(0, 1, 2, 3).inOrder()
+    assertThat(nodes.map { it.depth }).containsExactly(0, 1, 1, 2).inOrder()
+    assertThat(nodes[0].childIdsList).containsExactly(1, 2).inOrder()
+    assertThat(nodes[0].isScrollable).isTrue()
+    assertThat(nodes[1].childIdsList).containsExactly(3, 2).inOrder()
+    assertThat(nodes[2].childIdsList).isEmpty()
+    assertThat(nodes[2].text).isEqualTo("Notifications")
+    assertThat(nodes[2].contentDescription).isEqualTo("Notification settings")
+    assertThat(nodes[2].isPassword).isFalse()
+    assertThat(nodes[2].isCheckable).isTrue()
+    assertThat(nodes[2].isChecked).isTrue()
+    assertThat(nodes[2].isClickable).isTrue()
+    assertThat(nodes[2].isVisibleToUser).isTrue()
+    assertThat(nodes[3].isEditable).isTrue()
+    assertThat(nodes[3].isPassword).isTrue()
+    assertThat(nodes[3].text).isEmpty()
+    assertThat(nodes[3].contentDescription).isEmpty()
 
     val protoEvents =
       protoState.signalsList.find {

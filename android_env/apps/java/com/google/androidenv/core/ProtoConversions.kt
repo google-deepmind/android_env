@@ -25,6 +25,8 @@ import com.androidenv.proto.GpsCoordinates as ProtoGpsCoordinates
 import com.androidenv.proto.StreamedSignalMetadata as ProtoMetadata
 import com.androidenv.proto.StringList as ProtoStringList
 import com.androidenv.proto.StringMap as ProtoStringMap
+import com.google.androidenv.accessibilityforwarder.AndroidAccessibilityNodeInfo
+import com.google.androidenv.accessibilityforwarder.AndroidAccessibilityTree
 
 /** Utility functions to convert between Core model classes and Proto classes. */
 object ProtoConversions {
@@ -162,13 +164,9 @@ object ProtoConversions {
     addSignalIfPresent(accessibilityRoot, ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE) {
       value,
       signalBuilder ->
-      val treeProto =
-        com.google.androidenv.accessibilityforwarder.AndroidAccessibilityTree.newBuilder()
-          .addNodes(value.toA11yNodeInfoProto())
-          .build()
       val windowInfo =
         com.google.androidenv.accessibilityforwarder.AndroidAccessibilityWindowInfo.newBuilder()
-          .setTree(treeProto)
+          .setTree(value.toA11yTreeBuilder())
           .build()
       signalBuilder.setAccessibilityForest(
         com.google.androidenv.accessibilityforwarder.AndroidAccessibilityForest.newBuilder()
@@ -338,13 +336,43 @@ object ProtoConversions {
   }
 
   @Suppress("DEPRECATION")
-  private fun AccessibilityNodeInfo.toA11yNodeInfoProto():
-    com.google.androidenv.accessibilityforwarder.AndroidAccessibilityNodeInfo {
-    val builder =
-      com.google.androidenv.accessibilityforwarder.AndroidAccessibilityNodeInfo.newBuilder()
+  private fun AccessibilityNodeInfo.toA11yTreeBuilder(): AndroidAccessibilityTree.Builder {
+    val tree = AndroidAccessibilityTree.newBuilder()
+    val nodes = mutableListOf(this)
+    val ids = hashMapOf(this to 0)
+    var depth = 0
+    try {
+      while (tree.nodesCount < nodes.size) {
+        // Each index is a node ID. Children appended during this pass form the next level.
+        for (id in tree.nodesCount until nodes.size) {
+          val node = nodes[id]
+          val info = node.toA11yNodeBuilder().setUniqueId(id).setDepth(depth)
+          for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val existingId = ids.putIfAbsent(child, nodes.size)
+            info.addChildIds(existingId ?: nodes.size)
+            if (existingId == null) nodes.add(child) else child.recycle()
+          }
+          tree.addNodes(info)
+        }
+        depth++
+      }
+      return tree
+    } finally {
+      // The caller owns the root. getChild() returns nodes owned by this traversal.
+      for (i in 1 until nodes.size) nodes[i].recycle()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun AccessibilityNodeInfo.toA11yNodeBuilder(): AndroidAccessibilityNodeInfo.Builder {
+    val builder = AndroidAccessibilityNodeInfo.newBuilder()
     className?.let { builder.className = it.toString() }
-    text?.let { builder.text = it.toString() }
-    contentDescription?.let { builder.contentDescription = it.toString() }
+    builder.isPassword = isPassword
+    if (!isPassword) {
+      text?.let { builder.text = it.toString() }
+      contentDescription?.let { builder.contentDescription = it.toString() }
+    }
     viewIdResourceName?.let { builder.viewIdResourceName = it }
 
     val rect = android.graphics.Rect()
@@ -357,10 +385,15 @@ object ProtoConversions {
         .setBottom(rect.bottom)
         .build()
 
+    builder.isCheckable = isCheckable
+    builder.isChecked = isChecked
     builder.isClickable = isClickable
+    builder.isEditable = isEditable
     builder.isEnabled = isEnabled
     builder.isFocusable = isFocusable
     builder.isFocused = isFocused
-    return builder.build()
+    builder.isScrollable = isScrollable
+    builder.isVisibleToUser = isVisibleToUser
+    return builder
   }
 }
