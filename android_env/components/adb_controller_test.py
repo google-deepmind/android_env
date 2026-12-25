@@ -66,6 +66,7 @@ class AdbControllerTest(absltest.TestCase):
     expected_env['HOME'] = '/some/path/'
     mock_check_output.assert_called_once_with(
         ['my_adb', 'devices'],
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         timeout=_TIMEOUT,
         env=expected_env,
@@ -103,6 +104,7 @@ class AdbControllerTest(absltest.TestCase):
 
     mock_check_output.assert_called_once_with(
         ['my_adb', 'devices'],
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         timeout=_TIMEOUT,
         env=expected_env,
@@ -137,30 +139,35 @@ class AdbControllerTest(absltest.TestCase):
     mock_check_output.assert_has_calls([
         mock.call(
             ['my_adb', '-s', 'awesome_device', 'my_command'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'kill-server'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'start-server'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'devices'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', '-s', 'awesome_device', 'my_command'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
@@ -210,30 +217,35 @@ class AdbControllerTest(absltest.TestCase):
         [
             mock.call(
                 ['my_adb', '-s', 'awesome_device', 'my_command'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'kill-server'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'start-server'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'devices'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', '-s', 'awesome_device', 'my_command'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
