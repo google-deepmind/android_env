@@ -66,6 +66,7 @@ class AdbControllerTest(absltest.TestCase):
     expected_env['HOME'] = '/some/path/'
     mock_check_output.assert_called_once_with(
         ['my_adb', 'devices'],
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         timeout=_TIMEOUT,
         env=expected_env,
@@ -103,6 +104,7 @@ class AdbControllerTest(absltest.TestCase):
 
     mock_check_output.assert_called_once_with(
         ['my_adb', 'devices'],
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         timeout=_TIMEOUT,
         env=expected_env,
@@ -137,30 +139,35 @@ class AdbControllerTest(absltest.TestCase):
     mock_check_output.assert_has_calls([
         mock.call(
             ['my_adb', '-s', 'awesome_device', 'my_command'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'kill-server'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'start-server'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', 'devices'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
         ),
         mock.call(
             ['my_adb', '-s', 'awesome_device', 'my_command'],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=_TIMEOUT,
             env=expected_env,
@@ -210,30 +217,35 @@ class AdbControllerTest(absltest.TestCase):
         [
             mock.call(
                 ['my_adb', '-s', 'awesome_device', 'my_command'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'kill-server'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'start-server'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', 'devices'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
             ),
             mock.call(
                 ['my_adb', '-s', 'awesome_device', 'my_command'],
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 timeout=_TIMEOUT,
                 env=expected_env,
@@ -266,6 +278,31 @@ class AdbControllerTest(absltest.TestCase):
         adb_controller.execute_command,
         ['my_command'],
         timeout=_TIMEOUT,
+    )
+
+  @mock.patch.object(subprocess, 'check_output', autospec=True)
+  def test_execute_command_detaches_stdin(self, mock_check_output):
+    """Subprocesses receive DEVNULL on stdin so caller stdio is untouched."""
+    mock_check_output.return_value = b'ok'
+    adb_controller = adb_controller_lib.AdbController(
+        config_classes.AdbControllerConfig(
+            adb_path='my_adb',
+            device_name='awesome_device',
+            use_adb_server_port_from_os_env=True,
+        )
+    )
+
+    output = adb_controller.execute_command(['shell', 'true'], timeout=_TIMEOUT)
+
+    self.assertEqual(output, b'ok')
+    expected_env = self._env_before
+    expected_env['HOME'] = '/some/path/'
+    mock_check_output.assert_called_once_with(
+        ['my_adb', '-s', 'awesome_device', 'shell', 'true'],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+        timeout=_TIMEOUT,
+        env=expected_env,
     )
 
   def test_command_prefix_omits_empty_device_name(self):

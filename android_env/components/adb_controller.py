@@ -150,6 +150,8 @@ class AdbController:
     logging.info('Executing ADB command: [%s]', command_str)
     cmd_output = subprocess.check_output(
         command,
+        # Detach stdin so adb cannot read or hold open caller stdin.
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         timeout=timeout,
         env=self._os_env_vars,
