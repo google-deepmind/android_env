@@ -51,6 +51,10 @@ class BaseDevice:
     self._clock_offset_ms = 0
     self._sync_clock()
 
+  def invalidate_state(self) -> None:
+    """Drops cached device state so the next get_state() awaits fresh state."""
+    self._connection.invalidate_state()
+
   def get_state(self) -> device_env_service_pb2.DeviceState:
     """Returns the latest device state snapshot from the server."""
     state = self._connection.get_device_state()
@@ -73,6 +77,9 @@ class BaseDevice:
     self._connection.send_message(
         device_env_service_pb2.ClientMessage(update_subscriptions=req)
     )
+    # Drop any pre-subscription snapshot (e.g. from clock sync) so the next
+    # get_state() call awaits a direct reply for the updated subscription set.
+    self._connection.invalidate_state()
 
   def close(self) -> None:
     """Closes the WebSocket connection and runs all cleanup callbacks."""

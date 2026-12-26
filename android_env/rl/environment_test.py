@@ -47,9 +47,13 @@ class FakeDeviceConnection(device_connection.DeviceConnection):
         device_env_service_pb2.DEVICE_SIGNAL_SCREENSHOT
     }
     self.closed: bool = False
+    self.invalidate_count: int = 0
 
   def connect(self):
     pass
+
+  def invalidate_state(self) -> None:
+    self.invalidate_count += 1
 
   def get_video_metadata(self) -> tuple[str, int, int]:
     return self._video_codec, self._video_width, self._video_height
@@ -117,6 +121,7 @@ class AndroidDeviceEnvTest(absltest.TestCase):
             device_env_service_pb2.DEVICE_SIGNAL_BATTERY_POWER,
         },
     )
+    self.assertEqual(fake_conn.invalidate_count, 1)
 
   def test_task_extras_battery_power(self):
     fake_conn = FakeDeviceConnection()
@@ -169,9 +174,11 @@ class AndroidDeviceEnvTest(absltest.TestCase):
   def test_reset(self):
     fake_conn = FakeDeviceConnection()
     env = _make_env(fake_conn)
+    before_invalidations = fake_conn.invalidate_count
     timestep = env.reset()
     self.assertTrue(timestep.first())
     self.assertIn('pixels', timestep.observation)
+    self.assertEqual(fake_conn.invalidate_count, before_invalidations + 1)
 
   def test_step_touch(self):
     fake_conn = FakeDeviceConnection()
