@@ -145,6 +145,8 @@ class EmulatorLauncher:
     self._emulator = subprocess.Popen(
         command,
         env=env_vars,
+        # Detach stdin so the emulator cannot read or alter caller stdin.
+        stdin=subprocess.DEVNULL,
         stdout=self._emulator_output,
         stderr=self._emulator_output,
     )
