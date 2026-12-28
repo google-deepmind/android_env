@@ -120,6 +120,7 @@ class EmulatorLauncherTest(parameterized.TestCase):
           + self._ports
           + self._snapshot,
           env=expected_env_vars,
+          stdin=subprocess.DEVNULL,
           stdout=f(),
           stderr=f(),
       )
@@ -171,6 +172,7 @@ class EmulatorLauncherTest(parameterized.TestCase):
           + self._ports
           + self._snapshot,
           env=expected_env_vars,
+          stdin=subprocess.DEVNULL,
           stdout=f(),
           stderr=f(),
       )
@@ -229,6 +231,7 @@ class EmulatorLauncherTest(parameterized.TestCase):
           + self._ports
           + expected_snapshot,
           env=expected_env_vars,
+          stdin=subprocess.DEVNULL,
           stdout=f(),
           stderr=f(),
       )
@@ -289,6 +292,7 @@ class EmulatorLauncherTest(parameterized.TestCase):
           + expected_snapshot
           + expected_network_restrict,
           env=expected_env_vars,
+          stdin=subprocess.DEVNULL,
           stdout=f(),
           stderr=f(),
       )
