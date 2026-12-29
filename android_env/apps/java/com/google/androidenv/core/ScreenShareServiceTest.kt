@@ -31,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import org.junit.After
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -431,5 +432,52 @@ class ScreenShareServiceTest {
 
     assertThat(service.getMediaProjection()).isEqualTo(mockMediaProjection)
     verify(mockMediaProjection).getActualMediaProjection()
+  }
+
+  @Test
+  fun systemScreenShareProvider_delegatesToRunningServiceAndAudioListener() {
+    val controller = Robolectric.buildService(ScreenShareService::class.java)
+    serviceController = controller
+    val service = controller.create().get()
+    service.setDisplayDimensionsForTesting(
+      ScreenShareService.DisplayDimensions(width = 1080, height = 2404, density = 420)
+    )
+    val provider = SystemScreenShareProvider()
+    val listener =
+      object : ScreenShareService.AudioCaptureListener {
+        override fun onAudioCaptured(
+          rawBytes: ByteArray,
+          sampleRateHz: Int,
+          channelCount: Int,
+          sampleFormat: Int,
+        ) {}
+      }
+
+    try {
+      provider.setAudioListener(listener)
+
+      assertThat(provider.width()).isEqualTo(1080)
+      assertThat(provider.height()).isEqualTo(2404)
+      assertThat(provider.rowStride()).isEqualTo(-1)
+      assertThat(provider.latestScreenshot()).isNull()
+      assertThat(provider.latestScreenshotTimestampUs()).isEqualTo(0L)
+      assertThat(ScreenShareService.audioListener).isSameInstanceAs(listener)
+
+      provider.setAudioListener(null)
+      assertThat(ScreenShareService.audioListener).isNull()
+    } finally {
+      ScreenShareService.audioListener = null
+    }
+  }
+
+  @Test
+  fun systemScreenShareProvider_whenServiceNotStarted_throwsIllegalStateException() {
+    val provider = SystemScreenShareProvider()
+
+    assertThrows(IllegalStateException::class.java) { provider.width() }
+    assertThrows(IllegalStateException::class.java) { provider.height() }
+    assertThrows(IllegalStateException::class.java) { provider.rowStride() }
+    assertThrows(IllegalStateException::class.java) { provider.latestScreenshot() }
+    assertThrows(IllegalStateException::class.java) { provider.latestScreenshotTimestampUs() }
   }
 }

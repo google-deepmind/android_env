@@ -448,4 +448,169 @@ class ProtoConversionsTest {
     assertThat(protoBattery.batteryPower.levelPercent).isEqualTo(90)
     assertThat(protoBattery.batteryPower.energyCounterNwh).isEqualTo(12_000_000_000L)
   }
+
+  @Test
+  fun testProtoActionToCore_touchUpMoveAndUnspecifiedFallback() {
+    val touchUp =
+      ProtoAction.newBuilder().setActionType(ProtoActionType.ACTION_TYPE_TOUCH_UP).build()
+    val touchMove =
+      ProtoAction.newBuilder()
+        .setActionType(ProtoActionType.ACTION_TYPE_TOUCH_MOVE)
+        .setTouchPosition(com.androidenv.proto.Point.newBuilder().setX(0.25f).setY(0.75f))
+        .build()
+    val unspecified =
+      ProtoAction.newBuilder().setActionType(ProtoActionType.ACTION_TYPE_UNSPECIFIED).build()
+
+    with(ProtoConversions) {
+      val coreUp = touchUp.toCore()
+      assertThat(coreUp.actionType).isEqualTo(ActionType.TOUCH_UP)
+      assertThat(coreUp.touchPosition).isNull()
+
+      val coreMove = touchMove.toCore()
+      assertThat(coreMove.actionType).isEqualTo(ActionType.TOUCH_MOVE)
+      assertThat(coreMove.touchPosition).containsExactly(0.25f, 0.75f).inOrder()
+
+      val coreFallback = unspecified.toCore()
+      assertThat(coreFallback.actionType).isEqualTo(ActionType.KEY_EVENT)
+      assertThat(coreFallback.touchPosition).isNull()
+      assertThat(coreFallback.keycode).isNull()
+      assertThat(coreFallback.pointerId).isNull()
+      assertThat(coreFallback.text).isNull()
+      assertThat(coreFallback.selectionStart).isNull()
+      assertThat(coreFallback.selectionEnd).isNull()
+    }
+  }
+
+  @Test
+  fun testDeviceSignalRoundTrip_coversAllSignalsAndUnspecified() {
+    val expected =
+      mapOf(
+        DeviceSignal.SCREENSHOT to ProtoDeviceSignal.DEVICE_SIGNAL_SCREENSHOT,
+        DeviceSignal.ACCESSIBILITY_TREE to ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE,
+        DeviceSignal.ACCESSIBILITY_EVENTS to ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_EVENTS,
+        DeviceSignal.ACTIVE_PACKAGE to ProtoDeviceSignal.DEVICE_SIGNAL_ACTIVE_PACKAGE,
+        DeviceSignal.ACTIVE_ACTIVITY to ProtoDeviceSignal.DEVICE_SIGNAL_ACTIVE_ACTIVITY,
+        DeviceSignal.SYSTEM_LOGS to ProtoDeviceSignal.DEVICE_SIGNAL_SYSTEM_LOGS,
+        DeviceSignal.RUNNING_PROCESSES to ProtoDeviceSignal.DEVICE_SIGNAL_RUNNING_PROCESSES,
+        DeviceSignal.DEVICE_SETTINGS to ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS,
+        DeviceSignal.SENSOR_ACCELEROMETER to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_ACCELEROMETER,
+        DeviceSignal.SENSOR_GYROSCOPE to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_GYROSCOPE,
+        DeviceSignal.SENSOR_MAGNETOMETER to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_MAGNETOMETER,
+        DeviceSignal.SENSOR_BAROMETER to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_BAROMETER,
+        DeviceSignal.SENSOR_AMBIENT_TEMP to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_AMBIENT_TEMP,
+        DeviceSignal.SENSOR_LIGHT to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_LIGHT,
+        DeviceSignal.SENSOR_PROXIMITY to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_PROXIMITY,
+        DeviceSignal.SENSOR_HEART_RATE to ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_HEART_RATE,
+        DeviceSignal.LOCATION_GPS to ProtoDeviceSignal.DEVICE_SIGNAL_LOCATION_GPS,
+        DeviceSignal.AUDIO_OUTPUT to ProtoDeviceSignal.DEVICE_SIGNAL_AUDIO_OUTPUT,
+        DeviceSignal.BATTERY_POWER to ProtoDeviceSignal.DEVICE_SIGNAL_BATTERY_POWER,
+      )
+
+    with(ProtoConversions) {
+      assertThat(DeviceSignal.values().associateWith { it.toProto() })
+        .containsExactlyEntriesIn(expected)
+      assertThat(expected.values.associateWith { it.toCore() })
+        .containsExactlyEntriesIn(expected.entries.associate { (core, proto) -> proto to core })
+      assertThat(ProtoDeviceSignal.DEVICE_SIGNAL_UNSPECIFIED.toCore()).isNull()
+    }
+  }
+
+  @Test
+  fun testCoreDeviceStateToProto_packsTelemetrySensorsAndAudio() {
+    val coreState =
+      DeviceState(
+        screenshot = StreamedSignal.empty(),
+        accessibilityRoot = StreamedSignal.empty(),
+        activePackage = StreamedSignal.empty(),
+        activeActivity = StreamedSignal("com.example.MainActivity", 101L, 1L),
+        systemLogs = StreamedSignal(listOf("line1", "line2"), 102L, 2L),
+        runningProcesses = StreamedSignal(listOf("proc.a", "proc.b"), 103L, 3L),
+        deviceSettings = StreamedSignal(mapOf("brightness" to "80"), 104L, 4L),
+        accelerometer = StreamedSignal(listOf(1f, 2f, 3f), 105L, 5L),
+        gyroscope = StreamedSignal(listOf(0.1f, 0.2f, 0.3f), 106L, 6L),
+        magnetometer = StreamedSignal(listOf(4f, 5f, 6f), 107L, 7L),
+        barometer = StreamedSignal(1013.25f, 108L, 8L),
+        ambientTemp = StreamedSignal(22.5f, 109L, 9L),
+        lightLevel = StreamedSignal(350f, 110L, 10L),
+        proximity = StreamedSignal(5f, 111L, 11L),
+        locationGps = StreamedSignal(GpsCoordinates(37.42, -122.08, 12.5), 112L, 12L),
+        heartRate = StreamedSignal(72f, 113L, 13L),
+        audioOutput =
+          StreamedSignal(AudioFrame(byteArrayOf(1, 2, 3), 48000, 1, "pcm16"), 114L, 14L),
+        snapshotTimestampUs = 9999L,
+        orientation = 1,
+      )
+
+    val protoState = with(ProtoConversions) { coreState.toProto() }
+    val byType = protoState.signalsList.associateBy { it.type }
+
+    assertThat(protoState.orientation).isEqualTo(1)
+    assertThat(protoState.signalsCount).isEqualTo(14)
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_ACTIVE_ACTIVITY).activeActivity)
+      .isEqualTo("com.example.MainActivity")
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SYSTEM_LOGS).systemLogs.valuesList)
+      .containsExactly("line1", "line2")
+      .inOrder()
+    assertThat(
+        byType
+          .getValue(ProtoDeviceSignal.DEVICE_SIGNAL_RUNNING_PROCESSES)
+          .runningProcesses
+          .valuesList
+      )
+      .containsExactly("proc.a", "proc.b")
+      .inOrder()
+    val settings = byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_DEVICE_SETTINGS)
+    assertThat(settings.metadata.timestampUs).isEqualTo(104L)
+    assertThat(settings.deviceSettings.entriesMap).containsEntry("brightness", "80")
+    assertThat(settings.deviceSettings.entriesMap).containsKey("device_time_ms")
+    assertThat(
+        byType
+          .getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_ACCELEROMETER)
+          .accelerometer
+          .valuesList
+      )
+      .containsExactly(1f, 2f, 3f)
+      .inOrder()
+    assertThat(
+        byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_GYROSCOPE).gyroscope.valuesList
+      )
+      .containsExactly(0.1f, 0.2f, 0.3f)
+      .inOrder()
+    assertThat(
+        byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_MAGNETOMETER).magnetometer.valuesList
+      )
+      .containsExactly(4f, 5f, 6f)
+      .inOrder()
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_BAROMETER).barometer)
+      .isEqualTo(1013.25f)
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_AMBIENT_TEMP).ambientTemp)
+      .isEqualTo(22.5f)
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_LIGHT).lightLevel)
+      .isEqualTo(350f)
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_PROXIMITY).proximity)
+      .isEqualTo(5f)
+    val gps = byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_LOCATION_GPS).locationGps
+    assertThat(gps.latitude).isEqualTo(37.42)
+    assertThat(gps.longitude).isEqualTo(-122.08)
+    assertThat(gps.altitude).isEqualTo(12.5)
+    assertThat(byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_SENSOR_HEART_RATE).heartRate)
+      .isEqualTo(72f)
+    val audio = byType.getValue(ProtoDeviceSignal.DEVICE_SIGNAL_AUDIO_OUTPUT).audioOutput
+    assertThat(audio.rawBytes.toByteArray()).isEqualTo(byteArrayOf(1, 2, 3))
+    assertThat(audio.sampleRateHz).isEqualTo(48000)
+    assertThat(audio.channelCount).isEqualTo(1)
+    assertThat(audio.hasSampleFormat()).isTrue()
+    assertThat(audio.sampleFormat).isEqualTo("pcm16")
+
+    val noFormatAudioState =
+      coreState.copy(
+        audioOutput = StreamedSignal(AudioFrame(byteArrayOf(9), 16000, 1, null), 115L, 15L)
+      )
+    val noFormatAudio =
+      with(ProtoConversions) { noFormatAudioState.toProto() }
+        .signalsList
+        .single { it.type == ProtoDeviceSignal.DEVICE_SIGNAL_AUDIO_OUTPUT }
+        .audioOutput
+    assertThat(noFormatAudio.hasSampleFormat()).isFalse()
+  }
 }

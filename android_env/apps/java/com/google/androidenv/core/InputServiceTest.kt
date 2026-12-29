@@ -14,6 +14,7 @@
 
 package com.google.androidenv.core
 
+import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.view.accessibility.AccessibilityEvent
@@ -25,9 +26,11 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.Robolectric
@@ -422,4 +425,169 @@ class InputServiceTest {
     injector.setEventTrackingEnabled(true)
     injector.clearEvents()
   }
+
+  @Test
+  fun gestureInjector_defaults_wrapRootNodeAndPassNullCallback() {
+    val sentinelCallback = object : AccessibilityService.GestureResultCallback() {}
+    var capturedGesture: GestureDescription? = null
+    var capturedCallback: AccessibilityService.GestureResultCallback? = sentinelCallback
+    var rootNode: AccessibilityNodeInfo? = null
+    val injector =
+      object : GestureInjector {
+        override fun injectGesture(
+          gesture: GestureDescription,
+          callback: AccessibilityService.GestureResultCallback?,
+        ) {
+          capturedGesture = gesture
+          capturedCallback = callback
+        }
+
+        override fun getRootNode(): AccessibilityNodeInfo? = rootNode
+
+        override fun getActivePackage(): String = ""
+
+        override fun getActiveActivity(): String = ""
+
+        override fun popEvents() = emptyList<Nothing>()
+
+        override fun setEventTrackingEnabled(enabled: Boolean) {}
+
+        override fun clearEvents() {}
+
+        override fun performGlobalAction(action: Int): Boolean = false
+      }
+    val stroke = GestureDescription.StrokeDescription(Path().apply { lineTo(5f, 5f) }, 0L, 50L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+    injector.injectGesture(gesture)
+
+    assertThat(capturedGesture).isSameInstanceAs(gesture)
+    assertThat(capturedCallback).isNull()
+    assertThat(injector.getRootNodes()).isEmpty()
+
+    val node = AccessibilityNodeInfo().apply { packageName = "com.example.app" }
+    rootNode = node
+    assertThat(injector.getRootNodes().single()).isSameInstanceAs(node)
+  }
+
+  @Test
+  fun getRootNodes_returnsWindowRootsOrFallsBackToActiveRoot() {
+    val windowRoot = AccessibilityNodeInfo().apply { packageName = "com.example.window" }
+    @Suppress("DEPRECATION") val windowWithRoot = AccessibilityWindowInfo.obtain()
+    shadowOf(windowWithRoot).setRoot(windowRoot)
+    @Suppress("DEPRECATION") val windowWithoutRoot = AccessibilityWindowInfo.obtain()
+    shadowService.setWindows(listOf(windowWithRoot, windowWithoutRoot))
+
+    assertThat(service.getRootNodes().single().packageName).isEqualTo("com.example.window")
+    assertThat(SystemGestureInjector().getRootNodes().single().packageName)
+      .isEqualTo("com.example.window")
+
+    val activeRoot = AccessibilityNodeInfo().apply { packageName = "com.example.active" }
+    shadowService.setWindows(emptyList())
+    shadowService.setRootInActiveWindow(activeRoot)
+    assertThat(service.getRootNodes().single().packageName).isEqualTo("com.example.active")
+
+    shadowService.setRootInActiveWindow(null)
+    assertThat(service.getRootNodes()).isEmpty()
+  }
+
+  @Test
+  fun onAccessibilityEvent_mediaProjectionDialog_clicksStartRecordingWhenStartNowMissing() {
+    val startRecordingBtn = mock<AccessibilityNodeInfo>()
+    whenever(startRecordingBtn.isClickable).doReturn(true)
+    whenever(startRecordingBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)).doReturn(true)
+    val dialogRoot = mock<AccessibilityNodeInfo>()
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start now")).doReturn(emptyList())
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start recording"))
+      .doReturn(listOf(startRecordingBtn))
+    shadowService.setRootInActiveWindow(dialogRoot)
+
+    service.onAccessibilityEvent(mediaProjectionEvent())
+
+    verify(startRecordingBtn).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+  }
+
+  @Test
+  fun onAccessibilityEvent_mediaProjectionDialog_clicksClickableAncestorForNonClickableLabel() {
+    val clickableContainer = mock<AccessibilityNodeInfo>()
+    whenever(clickableContainer.isClickable).doReturn(true)
+    whenever(clickableContainer.performAction(AccessibilityNodeInfo.ACTION_CLICK)).doReturn(true)
+    val wrapper = mock<AccessibilityNodeInfo>()
+    whenever(wrapper.isClickable).doReturn(false)
+    whenever(wrapper.parent).doReturn(clickableContainer)
+    val labelNode = mock<AccessibilityNodeInfo>()
+    whenever(labelNode.isClickable).doReturn(false)
+    whenever(labelNode.parent).doReturn(wrapper)
+    val dialogRoot = mock<AccessibilityNodeInfo>()
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start now")).doReturn(listOf(labelNode))
+    shadowService.setRootInActiveWindow(dialogRoot)
+
+    service.onAccessibilityEvent(mediaProjectionEvent())
+
+    verify(clickableContainer).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    verify(labelNode, never()).performAction(any())
+  }
+
+  @Test
+  fun onAccessibilityEvent_mediaProjectionDialog_missingRootOrButton_doesNotClickOrOverwriteApp() {
+    service.onAccessibilityEvent(
+      AccessibilityEvent().apply {
+        eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        packageName = "com.example.app"
+        className = "com.example.app.MainActivity"
+      }
+    )
+
+    shadowService.setRootInActiveWindow(null)
+    service.onAccessibilityEvent(mediaProjectionEvent())
+    assertThat(InputService.activePackage).isEqualTo("com.example.app")
+    assertThat(InputService.activeActivity).isEqualTo("com.example.app.MainActivity")
+
+    val unrelatedChild = mock<AccessibilityNodeInfo>()
+    whenever(unrelatedChild.text).doReturn("Cancel")
+    whenever(unrelatedChild.childCount).doReturn(0)
+    val dialogRoot = mock<AccessibilityNodeInfo>()
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start now")).doReturn(emptyList())
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start recording")).doReturn(emptyList())
+    whenever(dialogRoot.childCount).doReturn(2)
+    whenever(dialogRoot.getChild(0)).doReturn(unrelatedChild)
+    whenever(dialogRoot.getChild(1)).doReturn(null)
+    shadowService.setRootInActiveWindow(dialogRoot)
+
+    service.onAccessibilityEvent(mediaProjectionEvent())
+
+    verify(unrelatedChild, never()).performAction(any())
+    assertThat(InputService.activePackage).isEqualTo("com.example.app")
+    assertThat(InputService.activeActivity).isEqualTo("com.example.app.MainActivity")
+  }
+
+  @Test
+  fun onAccessibilityEvent_mediaProjectionDialog_whenClicksFail_triesAllMatchingCandidates() {
+    val firstBtn = mock<AccessibilityNodeInfo>()
+    whenever(firstBtn.isClickable).doReturn(true)
+    whenever(firstBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)).doReturn(false)
+    val orphanLabel = mock<AccessibilityNodeInfo>()
+    whenever(orphanLabel.isClickable).doReturn(false)
+    whenever(orphanLabel.parent).doReturn(null)
+    val secondBtn = mock<AccessibilityNodeInfo>()
+    whenever(secondBtn.isClickable).doReturn(true)
+    whenever(secondBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)).doReturn(false)
+    val dialogRoot = mock<AccessibilityNodeInfo>()
+    whenever(dialogRoot.findAccessibilityNodeInfosByText("Start now"))
+      .doReturn(listOf(firstBtn, orphanLabel, secondBtn))
+    shadowService.setRootInActiveWindow(dialogRoot)
+
+    service.onAccessibilityEvent(mediaProjectionEvent())
+
+    verify(firstBtn).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    verify(secondBtn).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    verify(orphanLabel, never()).performAction(any())
+  }
+
+  private fun mediaProjectionEvent(): AccessibilityEvent =
+    AccessibilityEvent().apply {
+      eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+      packageName = "com.android.systemui"
+      className = "com.android.systemui.media.MediaProjectionPermissionActivity"
+    }
 }
