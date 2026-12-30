@@ -16,32 +16,12 @@
 """Frame processing functions for AndroidEnv Playground."""
 
 import io
-from android_env.playground import coordinates
 import numpy as np
 from PIL import Image
 
 
-def process_frame(
-    pixels: np.ndarray,
-    orientation: int,
-) -> bytes:
-  """Processes raw emulator pixels (rotates, crops) to JPEG bytes."""
-  # Rotate pixels if needed based on orientation
-  if orientation == 1:  # LANDSCAPE_90
-    pixels = np.rot90(pixels, k=1)
-  elif orientation == 3:  # LANDSCAPE_270
-    pixels = np.rot90(pixels, k=3)
-  elif orientation == 2:  # PORTRAIT_180
-    pixels = np.rot90(pixels, k=2)
-
-  # If landscape, crop to 16:9 aspect ratio
-  if orientation in {1, 3}:
-    h_v, w_v = pixels.shape[:2]
-    crop_y_start, crop_y_end, crop_x_start, crop_x_end = (
-        coordinates.get_crop_metrics((h_v, w_v))
-    )
-    pixels = pixels[crop_y_start:crop_y_end, crop_x_start:crop_x_end]
-
+def process_frame(pixels: np.ndarray) -> bytes:
+  """Encodes display-oriented RGB pixels to JPEG bytes."""
   img = Image.fromarray(pixels)
   output = io.BytesIO()
   img.save(output, format='JPEG')

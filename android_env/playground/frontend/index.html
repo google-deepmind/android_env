@@ -508,6 +508,7 @@
       flex-direction: column;
       align-items: center;
       max-height: 100%;
+      min-width: 0;
     }
     .phone-speaker {
       width: 48px;
@@ -518,28 +519,35 @@
     }
     screen-controls {
       display: block;
+      max-width: 100%;
     }
     #container {
       display: flex;
       justify-content: center;
       align-items: center;
+      max-width: 100%;
       border-radius: 18px;
       overflow: hidden;
       background: #000;
     }
     #screen {
       display: block;
-      height: calc(100vh - 165px);
-      max-height: 760px;
+      max-width: 100%;
+      max-height: min(calc(100vh - 165px), 760px);
       width: auto;
-      aspect-ratio: 9 / 16;
+      height: auto;
       border-radius: 18px;
       cursor: crosshair;
       user-select: none;
     }
+    #screen:not([src]) {
+      height: min(calc(100vh - 165px), 760px);
+      aspect-ratio: 9 / 16;
+    }
     .hw-rail {
       display: flex;
       flex-direction: column;
+      flex-shrink: 0;
       gap: 6px;
       background: var(--bg-panel);
       border: 1px solid var(--border);

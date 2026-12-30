@@ -31,7 +31,6 @@ from android_env.components import setup_step_interpreter
 
 from google.protobuf import text_format
 from android_env.playground import actions as actions_lib
-from android_env.playground import coordinates
 from android_env.playground import frame_processing
 from android_env.playground import state as state_lib
 from android_env.playground import websocket
@@ -74,10 +73,9 @@ def _extract_screenshot(
 def _update_frame(
     state: state_lib.PlaygroundState,
     pixels: np.ndarray,
-    orientation: int,
 ):
   """Processes the frame, updates state, and sends it to the client."""
-  jpeg_bytes = frame_processing.process_frame(pixels, orientation)
+  jpeg_bytes = frame_processing.process_frame(pixels)
   with state.frame_lock:
     state.current_frame = jpeg_bytes
   websocket.try_send_frame(state, jpeg_bytes)
@@ -115,14 +113,11 @@ def _send_client_actions(
     state: state_lib.PlaygroundState,
     orientation_container: list[int],
     last_pos: np.ndarray,
-    raw_shape: tuple[int, int],
 ) -> tuple[np.ndarray, np.ndarray | None]:
   """Sends client actions to the device and updates timing stats."""
   device_state = None
   for i, act_data in enumerate(actions):
-    pos = coordinates.map_client_coordinates(
-        act_data.x, act_data.y, orientation_container[0], raw_shape
-    )
+    pos = np.array([act_data.x, act_data.y], dtype=np.float32)
     last_pos = pos
 
     now_ms = time.time() * 1000
@@ -162,7 +157,7 @@ def _send_client_actions(
 
   pixels = _extract_screenshot(device_state)
   if pixels is not None:
-    _update_frame(state, pixels, orientation_container[0])
+    _update_frame(state, pixels)
 
   return last_pos, pixels
 
@@ -248,7 +243,7 @@ def _handle_task_reload(
     _update_orientation(device_state.orientation, orientation_container)
     pixels = _extract_screenshot(device_state)
     if pixels is not None:
-      _update_frame(state, pixels, orientation_container[0])
+      _update_frame(state, pixels)
   except (errors.AndroidEnvError, RuntimeError, ValueError, OSError) as e:
     logging.exception(
         'Failed to get device state after loading task %s: %s', task_id, e
@@ -285,7 +280,7 @@ def _handle_episode_reset(
     _update_orientation(device_state.orientation, orientation_container)
     pixels = _extract_screenshot(device_state)
     if pixels is not None:
-      _update_frame(state, pixels, orientation_container[0])
+      _update_frame(state, pixels)
   except (errors.AndroidEnvError, RuntimeError, ValueError, OSError) as e:
     logging.exception('Failed to get device state after reset: %s', e)
     websocket.try_send_status(state, f'ERROR resetting episode: {e}')
@@ -385,40 +380,30 @@ def run_device(
 
   orientation_container = [initial_orientation]
   last_stats_send_time = time.time()
-  current_pixels = initial_pixels
   current_task: task_pb2.Task | None = None
 
   # Send initial frame
-  _update_frame(state, current_pixels, orientation_container[0])
+  _update_frame(state, initial_pixels)
 
   while state.running:
-    current_task, new_pixels = _handle_task_reload(
+    current_task, _ = _handle_task_reload(
         device, state, orientation_container, current_task
     )
-    if new_pixels is not None:
-      current_pixels = new_pixels
 
-    new_pixels = _handle_episode_reset(
-        device, state, orientation_container, current_task
-    )
-    if new_pixels is not None:
-      current_pixels = new_pixels
+    _handle_episode_reset(device, state, orientation_container, current_task)
 
     _handle_adb_commands(device, state)
 
     actions = _get_actions(state, frame_rate_secs)
 
     if actions:
-      last_pos, new_pixels = _send_client_actions(
+      last_pos, _ = _send_client_actions(
           device,
           actions,
           state,
           orientation_container,
           last_pos,
-          current_pixels.shape[:2],
       )
-      if new_pixels is not None:
-        current_pixels = new_pixels
     else:
       # Idle: poll device state for screen changes without injecting dummy
       # actions.
@@ -427,8 +412,7 @@ def run_device(
         _update_orientation(device_state.orientation, orientation_container)
         pixels = _extract_screenshot(device_state)
         if pixels is not None:
-          current_pixels = pixels
-          _update_frame(state, current_pixels, orientation_container[0])
+          _update_frame(state, pixels)
       except (errors.AndroidEnvError, RuntimeError, ValueError, OSError) as e:
         logging.vlog(1, 'Failed to fetch device state during idle poll: %s', e)
 

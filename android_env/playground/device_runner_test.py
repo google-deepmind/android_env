@@ -72,9 +72,9 @@ class DeviceRunnerTest(absltest.TestCase):
     pixels = np.zeros((10, 10, 3), dtype=np.uint8)
     mock_process_frame.return_value = b'jpeg_bytes'
 
-    device_runner._update_frame(state, pixels, 0)
+    device_runner._update_frame(state, pixels)
 
-    mock_process_frame.assert_called_once_with(pixels, 0)
+    mock_process_frame.assert_called_once_with(pixels)
     self.assertEqual(state.current_frame, b'jpeg_bytes')
     mock_send_frame.assert_called_once_with(state, b'jpeg_bytes')
 
@@ -120,14 +120,9 @@ class DeviceRunnerTest(absltest.TestCase):
 
   @mock.patch.object(device_runner, '_update_frame', autospec=True)
   @mock.patch.object(
-      device_runner.coordinates, 'map_client_coordinates', autospec=True
-  )
-  @mock.patch.object(
       device_runner.actions_lib, 'map_client_action_to_proto', autospec=True
   )
-  def test_send_client_actions(
-      self, mock_map_proto, mock_map_coords, mock_update_frame
-  ):
+  def test_send_client_actions(self, mock_map_proto, mock_update_frame):
     mock_dev = mock.create_autospec(android_device.AndroidDevice, instance=True)
     state = state_lib.PlaygroundState()
     orientation_container = [0]
@@ -146,12 +141,11 @@ class DeviceRunnerTest(absltest.TestCase):
         action_type=device_env_service_pb2.ACTION_TYPE_TOUCH_DOWN
     )
     mock_map_proto.return_value = proto_action
-    mock_map_coords.return_value = np.array([5.0, 5.0])
 
     act_data = actions_lib.ClientAction(
         action_type='touch_down',
         x=0.5,
-        y=0.5,
+        y=0.25,
         client_timestamp_ms=100.0,
         recv_timestamp_ms=105.0,
     )
@@ -162,23 +156,22 @@ class DeviceRunnerTest(absltest.TestCase):
         state,
         orientation_container,
         last_pos,
-        (10, 10),
     )
 
     mock_dev.send_action.assert_called_once_with(proto_action)
-    np.testing.assert_array_equal(res_last_pos, np.array([5.0, 5.0]))
+    np.testing.assert_allclose(res_last_pos, np.array([0.5, 0.25]))
+    np.testing.assert_allclose(
+        mock_map_proto.call_args[0][1], np.array([0.5, 0.25])
+    )
     self.assertIsNotNone(res_pixels)
     mock_update_frame.assert_called_once()
 
   @mock.patch.object(device_runner, '_update_frame', autospec=True)
   @mock.patch.object(
-      device_runner.coordinates, 'map_client_coordinates', autospec=True
-  )
-  @mock.patch.object(
       device_runner.actions_lib, 'map_client_action_to_proto', autospec=True
   )
   def test_send_client_actions_updates_orientation_per_action(
-      self, mock_map_proto, mock_map_coords, mock_update_frame
+      self, mock_map_proto, mock_update_frame
   ):
     mock_dev = mock.create_autospec(android_device.AndroidDevice, instance=True)
     state = state_lib.PlaygroundState()
@@ -190,19 +183,18 @@ class DeviceRunnerTest(absltest.TestCase):
     mock_dev.get_state.side_effect = [dev_state_0, dev_state_1]
 
     mock_map_proto.return_value = device_env_service_pb2.Action()
-    mock_map_coords.side_effect = [np.array([1.0, 1.0]), np.array([2.0, 2.0])]
 
     act_1 = actions_lib.ClientAction(
         action_type='touch_down',
         x=0.1,
-        y=0.1,
+        y=0.2,
         client_timestamp_ms=100.0,
         recv_timestamp_ms=105.0,
     )
     act_2 = actions_lib.ClientAction(
         action_type='touch_move',
-        x=0.2,
-        y=0.2,
+        x=0.3,
+        y=0.4,
         client_timestamp_ms=110.0,
         recv_timestamp_ms=115.0,
     )
@@ -213,14 +205,17 @@ class DeviceRunnerTest(absltest.TestCase):
         state,
         orientation_container,
         last_pos,
-        (10, 10),
     )
 
     self.assertEqual(mock_dev.send_action.call_count, 2)
     self.assertEqual(mock_dev.get_state.call_count, 2)
     self.assertEqual(orientation_container[0], 1)
-    self.assertEqual(mock_map_coords.call_args_list[0][0][2], 0)
-    self.assertEqual(mock_map_coords.call_args_list[1][0][2], 1)
+    np.testing.assert_allclose(
+        mock_map_proto.call_args_list[0][0][1], np.array([0.1, 0.2])
+    )
+    np.testing.assert_allclose(
+        mock_map_proto.call_args_list[1][0][1], np.array([0.3, 0.4])
+    )
     mock_update_frame.assert_not_called()
 
   def test_update_battery_stats(self):
