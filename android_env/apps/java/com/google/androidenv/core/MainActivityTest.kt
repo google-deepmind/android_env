@@ -17,6 +17,7 @@ package com.google.androidenv.core
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.Button
@@ -210,5 +211,47 @@ class MainActivityTest {
     assertThat(serviceIntent).isNotNull()
     assertThat(serviceIntent.getStringExtra("ACTION")).isEqualTo("STOP")
     controller.destroy()
+  }
+
+  @Test
+  fun saveAndRestoreInstanceState_preservesPendingAction() {
+    setAccessibilityEnabled(true)
+    val controller = Robolectric.buildActivity(MainActivity::class.java)
+    try {
+      val activity = controller.create().resume().get()
+      val content = activity.findViewById<ViewGroup>(android.R.id.content)
+      val layout = content.getChildAt(0) as LinearLayout
+      val serverButton = layout.getChildAt(1) as Button
+      serverButton.performClick()
+
+      val savedState = Bundle()
+      controller.saveInstanceState(savedState)
+      assertThat(savedState.getString("PENDING_ACTION")).isEqualTo("START_SERVER")
+
+      val recreated = Robolectric.buildActivity(MainActivity::class.java)
+      try {
+        recreated.create(savedState)
+        val restoredState = Bundle()
+        recreated.saveInstanceState(restoredState)
+        assertThat(restoredState.getString("PENDING_ACTION")).isEqualTo("START_SERVER")
+      } finally {
+        recreated.destroy()
+      }
+    } finally {
+      controller.destroy()
+    }
+  }
+
+  @Test
+  fun intentCommand_startServer_whenAccessibilityDisabled_doesNotLaunchScreenCapture() {
+    val intent =
+      Intent(context, MainActivity::class.java).apply { putExtra("COMMAND", "START_SERVER") }
+    ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+      scenario.onActivity { activity ->
+        val shadowActivity = shadowOf(activity)
+        assertThat(shadowActivity.nextStartedActivityForResult).isNull()
+        assertThat(shadowActivity.nextStartedService).isNull()
+      }
+    }
   }
 }
