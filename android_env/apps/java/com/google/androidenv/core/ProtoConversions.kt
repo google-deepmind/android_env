@@ -372,6 +372,7 @@ object ProtoConversions {
     if (!isPassword) {
       text?.let { builder.text = it.toString() }
       contentDescription?.let { builder.contentDescription = it.toString() }
+      hintText?.let { builder.hintText = it.toString() }
     }
     viewIdResourceName?.let { builder.viewIdResourceName = it }
 

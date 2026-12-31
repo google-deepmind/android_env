@@ -14,11 +14,13 @@
 
 package com.google.androidenv.core
 
+import android.text.SpannableString
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.androidenv.proto.Action as ProtoAction
 import com.androidenv.proto.ActionType as ProtoActionType
 import com.androidenv.proto.DeviceSignal as ProtoDeviceSignal
+import com.google.androidenv.accessibilityforwarder.EventRequest
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -220,6 +222,7 @@ class ProtoConversionsTest {
         isPassword = true
         text = "private input"
         contentDescription = "private description"
+        hintText = "private hint"
       }
     val toggle =
       AccessibilityNodeInfo.obtain().apply {
@@ -234,34 +237,9 @@ class ProtoConversionsTest {
     // The two paths to the toggle return distinct handles for the same control.
     val form = RecordingNode(listOf(password, AccessibilityNodeInfo.obtain(toggle)))
     val root = RecordingNode(listOf(form, toggle)).apply { isScrollable = true }
-    val event =
-      com.google.androidenv.accessibilityforwarder.EventRequest.newBuilder()
-        .putEvent("event_type", "TYPE_VIEW_CLICKED")
-        .build()
-
-    val coreState =
-      DeviceState(
-        screenshot = StreamedSignal.empty(),
-        accessibilityRoot = StreamedSignal(value = root, timestampUs = 3000L, sequenceId = 3L),
-        accessibilityEvents =
-          StreamedSignal(value = listOf(event), timestampUs = 4000L, sequenceId = 4L),
-        activePackage = StreamedSignal.empty(),
-        activeActivity = StreamedSignal.empty(),
-        systemLogs = StreamedSignal.empty(),
-        runningProcesses = StreamedSignal.empty(),
-        deviceSettings = StreamedSignal.empty(),
-        accelerometer = StreamedSignal.empty(),
-        gyroscope = StreamedSignal.empty(),
-        magnetometer = StreamedSignal.empty(),
-        barometer = StreamedSignal.empty(),
-        ambientTemp = StreamedSignal.empty(),
-        lightLevel = StreamedSignal.empty(),
-        proximity = StreamedSignal.empty(),
-        locationGps = StreamedSignal.empty(),
-        heartRate = StreamedSignal.empty(),
-        audioOutput = StreamedSignal.empty(),
-        snapshotTimestampUs = 9999L,
-      )
+    val event = EventRequest.newBuilder().putEvent("event_type", "TYPE_VIEW_CLICKED").build()
+    val events = StreamedSignal(value = listOf(event), timestampUs = 4000L, sequenceId = 4L)
+    val coreState = accessibilityState(root, events)
 
     val protoState = with(ProtoConversions) { coreState.toProto() }
 
@@ -282,6 +260,7 @@ class ProtoConversionsTest {
     assertThat(nodes[2].childIdsList).isEmpty()
     assertThat(nodes[2].text).isEqualTo("Notifications")
     assertThat(nodes[2].contentDescription).isEqualTo("Notification settings")
+    assertThat(nodes[2].hintText).isEmpty()
     assertThat(nodes[2].isPassword).isFalse()
     assertThat(nodes[2].isCheckable).isTrue()
     assertThat(nodes[2].isChecked).isTrue()
@@ -291,6 +270,7 @@ class ProtoConversionsTest {
     assertThat(nodes[3].isPassword).isTrue()
     assertThat(nodes[3].text).isEmpty()
     assertThat(nodes[3].contentDescription).isEmpty()
+    assertThat(nodes[3].hintText).isEmpty()
 
     val protoEvents =
       protoState.signalsList.find {
@@ -300,6 +280,73 @@ class ProtoConversionsTest {
     assertThat(protoEvents!!.hasAccessibilityEvents()).isTrue()
     assertThat(protoEvents.accessibilityEvents.eventsCount).isEqualTo(1)
   }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun testCoreDeviceStateToProto_packsHintTextForNonPasswordNodes() {
+    fun field(value: String, hint: CharSequence, showingHint: Boolean = false) =
+      AccessibilityNodeInfo.obtain().apply {
+        isEditable = true
+        text = value
+        hintText = hint
+        isShowingHintText = showingHint
+      }
+
+    val root =
+      RecordingNode(
+        listOf(
+          field("", SpannableString("Search")),
+          field("alice", "Email address").apply { contentDescription = "Account" },
+          field("Search", "Search", showingHint = true),
+          field("Search", "Search", showingHint = false),
+        )
+      )
+    val coreState = accessibilityState(root)
+
+    val protoState = with(ProtoConversions) { coreState.toProto() }
+
+    val signal =
+      protoState.signalsList.single {
+        it.type == ProtoDeviceSignal.DEVICE_SIGNAL_ACCESSIBILITY_TREE
+      }
+    val (_, empty, account, shown, literal) =
+      signal.accessibilityForest.windowsList.single().tree.nodesList
+    assertThat(empty.text).isEmpty()
+    assertThat(empty.hintText).isEqualTo("Search")
+    assertThat(account.text).isEqualTo("alice")
+    assertThat(account.contentDescription).isEqualTo("Account")
+    assertThat(account.hintText).isEqualTo("Email address")
+    assertThat(shown.text).isEqualTo("Search")
+    assertThat(shown.hintText).isEqualTo("Search")
+    assertThat(literal.text).isEqualTo("Search")
+    assertThat(literal.hintText).isEqualTo("Search")
+  }
+
+  private fun accessibilityState(
+    root: AccessibilityNodeInfo,
+    events: StreamedSignal<List<EventRequest>> = StreamedSignal.empty(),
+  ) =
+    DeviceState(
+      screenshot = StreamedSignal.empty(),
+      accessibilityRoot = StreamedSignal(value = root, timestampUs = 3000L, sequenceId = 3L),
+      accessibilityEvents = events,
+      activePackage = StreamedSignal.empty(),
+      activeActivity = StreamedSignal.empty(),
+      systemLogs = StreamedSignal.empty(),
+      runningProcesses = StreamedSignal.empty(),
+      deviceSettings = StreamedSignal.empty(),
+      accelerometer = StreamedSignal.empty(),
+      gyroscope = StreamedSignal.empty(),
+      magnetometer = StreamedSignal.empty(),
+      barometer = StreamedSignal.empty(),
+      ambientTemp = StreamedSignal.empty(),
+      lightLevel = StreamedSignal.empty(),
+      proximity = StreamedSignal.empty(),
+      locationGps = StreamedSignal.empty(),
+      heartRate = StreamedSignal.empty(),
+      audioOutput = StreamedSignal.empty(),
+      snapshotTimestampUs = 9999L,
+    )
 
   @Test
   fun testCoreDeviceStateToProto_withScreenShareServiceSettings_omitsUnmeasuredDimensions() {
