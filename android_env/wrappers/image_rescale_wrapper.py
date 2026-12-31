@@ -64,13 +64,15 @@ class ImageRescaleWrapper(base_wrapper.BaseWrapper):
     return timestep._replace(observation=processed_observation)
 
   def _process_pixels(self, raw_observation: np.ndarray) -> np.ndarray:
-    # We expect `raw_observation` to have shape (W, H, 3) - 3 for RGB
     new_shape = np.array(
         self._zoom_factors[0:2] * np.array(raw_observation.shape[0:2]),
         dtype=np.int32,
     )[::-1]
-    if self._grayscale:
-      # When self._grayscale == True, we squash the RGB into a single layer
+    if raw_observation.shape[-1] == 1:
+      # A previous wrapper may have already converted the frame. Pillow
+      # expects a 2-D grayscale plane, not an (H, W, 1) array.
+      image = raw_observation[..., 0]
+    elif self._grayscale:
       image = np.dot(raw_observation, RGB_TO_GRAYSCALE_COEFFICIENTS)
     else:
       image = raw_observation
@@ -82,11 +84,15 @@ class ImageRescaleWrapper(base_wrapper.BaseWrapper):
     """Resize color or grayscale/action_layer array to new_shape."""
     assert new_shape.ndim == 1
     assert len(new_shape) == 2
-    resized_array = np.array(
-        Image.fromarray(grayscale_or_rbg_array.astype('uint8')).resize(
-            tuple(new_shape)
-        )
-    )
+    if grayscale_or_rbg_array.shape[:2] == tuple(new_shape[::-1]):
+      # Skip a round trip through Pillow but still return an independent
+      # observation when the environment reuses its pixel buffer.
+      resized_array = grayscale_or_rbg_array.astype(np.uint8)
+    else:
+      image = Image.fromarray(
+          grayscale_or_rbg_array.astype(np.uint8, copy=False)
+      )
+      resized_array = np.array(image.resize(tuple(new_shape)))
     if resized_array.ndim == 2:
       return np.expand_dims(resized_array, axis=-1)
     return resized_array

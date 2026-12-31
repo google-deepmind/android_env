@@ -46,6 +46,47 @@ def _simple_timestep():
 
 class ImageRescaleWrapperTest(absltest.TestCase):
 
+  def test_stacked_grayscale_and_rescale(self):
+    pixels = np.arange(120, dtype=np.uint8).reshape(5, 8, 3)
+    fake_env = mock.create_autospec(env_interface.AndroidEnvInterface)
+    fake_env.observation_spec.return_value = {
+        'pixels': specs.BoundedArray(pixels.shape, pixels.dtype, 0, 255)
+    }
+    fake_env.reset.return_value = dm_env.restart({'pixels': pixels})
+
+    wrap = image_rescale_wrapper.ImageRescaleWrapper
+    gray = wrap(fake_env, zoom_factors=None, grayscale=True)
+    stacked = wrap(gray, zoom_factors=(2.0, 0.5))
+    direct = wrap(fake_env, zoom_factors=(2.0, 0.5), grayscale=True)
+    result = stacked.reset().observation['pixels']
+    stacked.observation_spec()['pixels'].validate(result)
+    self.assertEqual(result.shape, (10, 4, 1))
+    np.testing.assert_array_equal(result, direct.reset().observation['pixels'])
+
+  def test_single_channel_pixels(self):
+    pixels = np.arange(32, dtype=np.uint8).reshape(4, 8, 1)
+    fake_env = mock.create_autospec(env_interface.AndroidEnvInterface)
+    fake_env.observation_spec.return_value = {
+        'pixels': specs.BoundedArray(pixels.shape, pixels.dtype, 0, 255)
+    }
+    fake_env.reset.return_value = dm_env.restart({'pixels': pixels})
+    fake_env.step.return_value = dm_env.transition(1.0, {'pixels': pixels})
+
+    for grayscale in (False, True):
+      with self.subTest(grayscale=grayscale):
+        wrapper = image_rescale_wrapper.ImageRescaleWrapper(
+            fake_env, zoom_factors=None, grayscale=grayscale
+        )
+        original = wrapper.reset().observation['pixels']
+        np.testing.assert_array_equal(original, pixels)
+        self.assertFalse(np.shares_memory(original, pixels))
+        scaled = image_rescale_wrapper.ImageRescaleWrapper(
+            fake_env, zoom_factors=(0.5, 0.25), grayscale=grayscale
+        )
+        result = scaled.step(action='fake_action').observation['pixels']
+        self.assertEqual(result.shape, (2, 2, 1))
+        scaled.observation_spec()['pixels'].validate(result)
+
   def test_100x50_grayscale(self):
     fake_timestep = _simple_timestep()
     fake_env = mock.create_autospec(env_interface.AndroidEnvInterface)
